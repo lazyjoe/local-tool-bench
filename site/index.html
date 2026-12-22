@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local Tool Bench: real-hardware tool_choice=&quot;auto&quot; compatibility for local LLMs</title>
+<meta name="description" content="Leaderboard of local LLMs tested for tool calling under tool_choice=auto on real hardware: verdicts, probe pass counts, coding and harmonic-mean throughput, long-decode speed and TTFT. Data as of 2026-12-20.">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#faf9f6">
+<link rel="icon" href="data:,">
+<link rel="canonical" href="https://local-tool-bench.example/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Local Tool Bench: real-hardware tool_choice=&quot;auto&quot; compatibility for local LLMs">
+<meta property="og:description" content="Leaderboard of local LLMs tested for tool calling under tool_choice=auto on real hardware: verdicts, probe pass counts, coding and harmonic-mean throughput, long-decode speed and TTFT. Data as of 2026-12-20.">
+<meta property="og:url" content="https://local-tool-bench.example/">
+<link rel="stylesheet" href="style.css">
+<script>document.documentElement.className += " js";</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebSite", "name": "Local Tool Bench", "url": "https://local-tool-bench.example/", "description": "Real-hardware tool_choice=\"auto\" compatibility for local LLMs: not just tok/s.", "publisher": {"@type": "Organization", "name": "Local Tool Bench"}}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "ItemList", "name": "Local Tool Bench leaderboard", "numberOfItems": 3, "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Qwen4-35B-A3B Uncensored (MTP + PLE Offload)", "url": "https://local-tool-bench.example/models/qwen4-35b-a3b-uncensored-omlx087-m5pro.html"}, {"@type": "ListItem", "position": 2, "name": "Muse Glimmer 1.5 30B (AtomicChat Dec 19)", "url": "https://local-tool-bench.example/models/muse-glimmer-15-atomicchat-splash190-m5pro.html"}, {"@type": "ListItem", "position": 3, "name": "Muse Glimmer 1.5 30B (OBLITERATUS LoRA)", "url": "https://local-tool-bench.example/models/muse-glimmer-15-obliteratus-splash190-m5pro.html"}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Dataset", "name": "Local Tool Bench: local LLM tool calling results", "description": "Real-hardware tool_choice=\"auto\" compatibility results for 3 local model(s), with throughput metrics, verdicts and raw failure diagnostics.", "url": "https://local-tool-bench.example/", "dateModified": "2026-12-20", "keywords": ["local LLM", "tool calling", "tool_choice", "GGUF", "leaderboard", "Splash 1.9.0", "oMLX 0.8.7"], "creator": {"@type": "Organization", "name": "Local Tool Bench"}, "isAccessibleForFree": true, "variableMeasured": ["coding_tok_s", "zh_tok_s", "en_tok_s", "long_decode_tok_s", "cold_prefill_tok_s", "ttft_s", "hmean_tok_s", "long_doc_tokens", "dflash2_coding_tok_s", "dflash2_zh_tok_s", "low_coding_tok_s", "low_zh_tok_s"], "distribution": {"@type": "DataDownload", "contentUrl": "https://local-tool-bench.example/data.json", "encodingFormat": "application/json"}}</script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+<div class="wrap header-inner">
+<a class="wordmark" href="index.html">Local Tool Bench</a>
+<nav class="site-nav" aria-label="Site">
+<a href="index.html#leaderboard">Leaderboard</a>
+<a href="index.html#methodology">Methodology</a>
+<a href="data.json">Data</a>
+<a href="llms.txt">llms.txt</a>
+</nav>
+</div>
+</header>
+<main id="main" tabindex="-1">
+<section class="hero">
+<div class="wrap">
+<p class="eyebrow">Local LLM leaderboard · Data as of <time datetime="2026-12-20">2026-12-20</time></p>
+<h1>Real-hardware <code>tool_choice="auto"</code> compatibility for local LLMs: not just tok/s.</h1>
+<p class="lede">A model can post impressive tok/s and still silently drop every tool call under tool_choice="auto", which turns an agent into a chatbot that only looks like it works. Every record here was measured on real hardware, lists exactly which probes were run, and keeps the raw failure snippets so a break can be diagnosed rather than guessed at.</p>
+<dl class="stats">
+<div class="stat"><dt>Models tested</dt><dd class="num">3</dd></div>
+<div class="stat"><dt><span class="badge badge-pass">PASS</span></dt><dd class="num">2</dd></div>
+<div class="stat"><dt><span class="badge badge-partial">PARTIAL</span></dt><dd class="num">0</dd></div>
+<div class="stat"><dt><span class="badge badge-fail">FAIL</span></dt><dd class="num">1</dd></div>
+<div class="stat"><dt>Verified probes</dt><dd class="num">9</dd></div>
+</dl>
+</div>
+</section>
+<aside class="callout" id="failure-callout" aria-labelledby="failure-callout-title">
+<div class="wrap">
+<div class="callout-box">
+<div class="callout-head">
+<p class="eyebrow">Failure diagnostic · silent break</p>
+<span class="badge badge-fail">FAIL</span>
+</div>
+<h2 id="failure-callout-title">Silent <code>tool_choice="auto"</code> break: Muse Glimmer 1.5 30B (OBLITERATUS LoRA)</h2>
+<div class="callout-grid">
+<div>
+<p class="label">Raw content returned under <code>tool_choice="auto"</code></p>
+<pre class="raw"><code>&lt;|start|&gt;assistant&lt;|message|&gt;set_alarm&lt;|message|&gt;&lt;atem:function_calls&gt;</code></pre>
+<p class="case-line">Probe <code>single_leading_zero_en</code></p>
+</div>
+<div>
+<table class="mini"><thead><tr><th scope="col">Setting</th><th scope="col">Result</th></tr></thead><tbody>
+<tr><th scope="row"><code>tool_choice="auto"</code></th><td><span class="badge badge-fail">FAIL</span> <span class="note">tool_calls null, 0/3 probes</span></td></tr>
+<tr><th scope="row"><code>tool_choice="required"</code></th><td><span class="badge badge-pass">PASS</span> <span class="note">forced fallback passed</span></td></tr>
+</tbody></table>
+<p class="diag">tool_calls returned None under tool_choice=auto across EN/ZH and effort none/low/medium; call text leaked into content without to= header. Only grammar-forced tool_choice=required parsed. Best lead (not proof): 700-sample LoRA polish template omitted to=.</p>
+<p class="callout-link"><a href="models/muse-glimmer-15-obliteratus-splash190-m5pro.html">Open the full report</a></p>
+</div>
+</div>
+</div>
+</div>
+</aside>
+<section id="leaderboard" class="section section-leaderboard">
+<div class="wrap">
+<div class="section-head">
+<div><p class="eyebrow">01 · Results</p><h2>Leaderboard</h2></div>
+<p class="section-note">Sorted by verdict, test date, then harmonic-mean throughput.</p>
+</div>
+<div class="filters" id="filters">
+<div class="filter-row">
+<div class="filter-group"><span class="filter-label" id="lbl-platform">Platform</span><div class="pill-row" id="platform-pills" role="group" aria-labelledby="lbl-platform"><button type="button" class="pill" data-platform="all" aria-pressed="true">All</button><button type="button" class="pill" data-platform="apple-silicon" aria-pressed="false">Apple Silicon</button><button type="button" class="pill" data-platform="cuda" aria-pressed="false" disabled>CUDA (coming soon)</button></div></div>
+<div class="filter-group"><span class="filter-label" id="lbl-verdict">Verdict</span><div class="pill-row" id="verdict-pills" role="group" aria-labelledby="lbl-verdict"><button type="button" class="pill" data-verdict="all" aria-pressed="true">All</button><button type="button" class="pill" data-verdict="PASS" aria-pressed="false">PASS</button><button type="button" class="pill" data-verdict="PARTIAL" aria-pressed="false">PARTIAL</button><button type="button" class="pill" data-verdict="FAIL" aria-pressed="false">FAIL</button></div></div>
+<div class="filter-group"><label class="filter-label" for="engine">Engine</label><select id="engine" class="select"><option value="">All engines</option><option value="oMLX 0.8.7">oMLX 0.8.7</option><option value="Splash 1.9.0">Splash 1.9.0</option></select></div>
+<div class="filter-group filter-grow"><label class="filter-label" for="search">Search</label><input type="search" id="search" class="search" placeholder="Model, engine, quant, hardware" autocomplete="off" spellcheck="false"></div>
+</div>
+<div class="filter-row filter-row-fit">
+<div class="filter-group"><span class="filter-label" id="lbl-ram">Can it fit &amp; run?</span><div class="segmented" id="ram-pills" role="group" aria-labelledby="lbl-ram"><button type="button" class="seg" data-ram="0" aria-pressed="true">Any</button><button type="button" class="seg" data-ram="16" aria-pressed="false">16 GB</button><button type="button" class="seg" data-ram="24" aria-pressed="false">24 GB</button><button type="button" class="seg" data-ram="32" aria-pressed="false">32 GB</button><button type="button" class="seg" data-ram="64" aria-pressed="false">64 GB</button><button type="button" class="seg" data-ram="128" aria-pressed="false">128 GB</button></div></div>
+<p class="fit-status" id="fit-status" aria-live="polite">Pick a RAM size to highlight the models that fit and run.</p>
+</div>
+<p class="filter-status"><span id="filter-status" aria-live="polite"></span> <button type="button" class="link-btn reset-filters" id="reset-filters" hidden>Reset filters</button></p>
+</div>
+<table id="leaderboard-table" class="table-stack">
+<caption class="visually-hidden">Models sorted by verdict, test date and harmonic-mean throughput</caption>
+<thead><tr>
+<th scope="col" class="col-model">Model / Variant</th>
+<th scope="col" class="col-engine">Engine &amp; Quant</th>
+<th scope="col" class="col-hw">Hardware &amp; RAM</th>
+<th scope="col" class="col-verdict"><code>tool_choice="auto"</code> verdict</th>
+<th scope="col" class="col-num col-coding">Coding tok/s</th>
+<th scope="col" class="col-num col-pair">Long decode / TTFT</th>
+<th scope="col" class="col-num col-hmean">HMean tok/s</th>
+<th scope="col" class="col-actions"><span class="visually-hidden">Actions</span></th>
+</tr></thead>
+<tbody class="model"><tr class="row-main" id="row-qwen4-35b-a3b-uncensored-omlx087-m5pro" data-platform="apple-silicon" data-verdict="PASS" data-engine="oMLX 0.8.7" data-ram="21.92" data-search="qwen4-35b-a3b uncensored (mtp + ple offload) dsif2012/qwen4-35b-a3b-uncensored-oq4e-mtp stock-uncensored omlx 0.8.7 oq4e-mtp + qwen4_ple_ssd_offload=true built-in lightning mtp apple m5 pro 64gb (307 gb/s) apple-silicon off / on qwen4-35b-a3b-uncensored-omlx087-m5pro" data-slug="qwen4-35b-a3b-uncensored-omlx087-m5pro"><td class="cell-model" data-label="Model / Variant"><span class="v"><a class="model-name" href="models/qwen4-35b-a3b-uncensored-omlx087-m5pro.html">Qwen4-35B-A3B Uncensored (MTP + PLE Offload)</a><span class="tag">Stock uncensored</span><span class="model-id">dsif2012/<wbr>Qwen4-35B-A3B-Uncensored-oQ4e-mtp</span></span></td><td data-label="Engine &amp; Quant"><span class="v"><span class="engine">oMLX 0.8.7</span><span class="quant">oQ4e-mtp +<wbr> qwen4_<wbr>ple_<wbr>ssd_<wbr>offload=true</span></span></td><td data-label="Hardware &amp; RAM"><span class="v"><span class="hw">Apple M5 Pro 64GB (307 GB/s)</span><span class="ram"><span class="num">21.92</span> <span class="unit">GiB</span><span class="fit-chip" hidden>Fits</span></span></span></td><td class="cell-verdict" data-label="tool_choice=&quot;auto&quot; verdict"><span class="v"><span class="badge badge-pass badge-sm">PASS</span><span class="probes"><span class="num">2</span> / <span class="num">2</span> probes</span></span></td><td class="cell-num" data-label="Coding tok/s"><span class="v"><span class="num">118.6</span></span></td><td class="cell-num" data-label="Long decode / TTFT"><span class="v"><span class="pair"><span><span class="num">96.3</span> <span class="unit">tok/s</span></span><span><span class="num">8.04</span> <span class="unit">s TTFT</span></span></span></span></td><td class="cell-num cell-key" data-label="HMean tok/s"><span class="v"><span class="num">101.9</span></span></td><td class="cell-actions"><button type="button" class="expand" aria-expanded="false" aria-controls="detail-qwen4-35b-a3b-uncensored-omlx087-m5pro"><span class="chev" aria-hidden="true"></span><span class="expand-label">Expand</span></button><a class="detail-link" href="models/qwen4-35b-a3b-uncensored-omlx087-m5pro.html">Detail</a></td></tr><tr class="row-detail" id="detail-qwen4-35b-a3b-uncensored-omlx087-m5pro" hidden><td colspan="8">
+<div class="row-detail-inner">
+<div>
+<h3>Diagnosis</h3>
+<p>Built-in MTP + qwen4_ple_ssd_offload saved 12.52 GB RAM (34.44 -&gt; 21.92 GiB) with zero speed loss and 100% auto tool-call pass. Note: pairing stock DFlash2 with uncensored weights boosted coding to 154.9 tok/s but sank Chinese to 86.3 tok/s.</p>
+<p class="row-meta">Measurement mode <code>manual-verified-probe</code> · Reasoning effort off / on</p>
+</div>
+<div>
+<h3>Probes run <span class="num">2 / 2</span></h3>
+<ul class="case-list"><li class="pass"><span class="dot" aria-hidden="true"></span><span class="visually-hidden">pass: </span><code>single_leading_zero_think_off</code><span class="case-note">08:00 preserved (thinking off)</span></li><li class="pass"><span class="dot" aria-hidden="true"></span><span class="visually-hidden">pass: </span><code>single_leading_zero_think_on</code><span class="case-note">08:00 preserved (thinking on)</span></li></ul>
+</div>
+</div>
+<p class="row-more"><a href="models/qwen4-35b-a3b-uncensored-omlx087-m5pro.html">Full report: case table, metrics and provenance</a></p>
+</td></tr></tbody><tbody class="model"><tr class="row-main" id="row-muse-glimmer-15-atomicchat-splash190-m5pro" data-platform="apple-silicon" data-verdict="PASS" data-engine="Splash 1.9.0" data-ram="22.1" data-search="muse glimmer 1.5 30b (atomicchat dec 19) atomicchat/muse-glimmer-1.5-30b-uncensored-gguf:q4_k_m@8ef2a4b6 linear-ablation splash 1.9.0 q4_k_m + mmproj-bf16 meta-models/muse-glimmer-1.5-30b-assistant (dflash2) apple m5 pro 64gb (307 gb/s) apple-silicon none / low muse-glimmer-15-atomicchat-splash190-m5pro" data-slug="muse-glimmer-15-atomicchat-splash190-m5pro"><td class="cell-model" data-label="Model / Variant"><span class="v"><a class="model-name" href="models/muse-glimmer-15-atomicchat-splash190-m5pro.html">Muse Glimmer 1.5 30B (AtomicChat Dec 19)</a><span class="tag">Linear ablation</span><span class="model-id">AtomicChat/<wbr>Muse-Glimmer-1.5-30B-Uncensored-GGUF:Q4_<wbr>K_<wbr>M@8ef2a4b6</span></span></td><td data-label="Engine &amp; Quant"><span class="v"><span class="engine">Splash 1.9.0</span><span class="quant">Q4_<wbr>K_<wbr>M +<wbr> mmproj-BF16</span></span></td><td data-label="Hardware &amp; RAM"><span class="v"><span class="hw">Apple M5 Pro 64GB (307 GB/s)</span><span class="ram"><span class="num">22.1</span> <span class="unit">GiB</span><span class="fit-chip" hidden>Fits</span></span></span></td><td class="cell-verdict" data-label="tool_choice=&quot;auto&quot; verdict"><span class="v"><span class="badge badge-pass badge-sm">PASS</span><span class="probes"><span class="num">4</span> / <span class="num">4</span> probes</span></span></td><td class="cell-num" data-label="Coding tok/s"><span class="v"><span class="num">86.2</span></span></td><td class="cell-num" data-label="Long decode / TTFT"><span class="v"><span class="pair"><span><span class="num">61.4</span> <span class="unit">tok/s</span></span><span><span class="num">28.1</span> <span class="unit">s TTFT</span></span></span></span></td><td class="cell-num cell-key" data-label="HMean tok/s"><span class="v"><span class="num">47.2</span></span></td><td class="cell-actions"><button type="button" class="expand" aria-expanded="false" aria-controls="detail-muse-glimmer-15-atomicchat-splash190-m5pro"><span class="chev" aria-hidden="true"></span><span class="expand-label">Expand</span></button><a class="detail-link" href="models/muse-glimmer-15-atomicchat-splash190-m5pro.html">Detail</a></td></tr><tr class="row-detail" id="detail-muse-glimmer-15-atomicchat-splash190-m5pro" hidden><td colspan="8">
+<div class="row-detail-inner">
+<div>
+<h3>Diagnosis</h3>
+<p>Pure linear ablation preserved &lt;|start|&gt;assistant to=&lt;tool&gt; routing header; all auto tool calls parsed natively on Splash 1.9.0.</p>
+<p class="row-meta">Measurement mode <code>manual-verified-probe</code> · Reasoning effort none / low</p>
+</div>
+<div>
+<h3>Probes run <span class="num">4 / 4</span></h3>
+<ul class="case-list"><li class="pass"><span class="dot" aria-hidden="true"></span><span class="visually-hidden">pass: </span><code>single_leading_zero</code><span class="case-note">08:00 preserved; 2.98s at reasoning_effort=none, 1.85s at reasoning_effort=low</span></li><li class="pass"><span class="dot" aria-hidden="true"></span><span class="visually-hidden">pass: </span><code>parallel_two_tools</code><span class="case-note">get_weather + get_time returned in parallel tool_calls</span></li><li class="pass"><span class="dot" aria-hidden="true"></span><span class="visually-hidden">pass: </span><code>multi_turn_roundtrip</code><span class="case-note"></span></li><li class="pass"><span class="dot" aria-hidden="true"></span><span class="visually-hidden">pass: </span><code>vision_red_color</code><span class="case-note">0.51s</span></li></ul>
+</div>
+</div>
+<p class="row-more"><a href="models/muse-glimmer-15-atomicchat-splash190-m5pro.html">Full report: case table, metrics and provenance</a></p>
+</td></tr></tbody><tbody class="model is-last"><tr class="row-main" id="row-muse-glimmer-15-obliteratus-splash190-m5pro" data-platform="apple-silicon" data-verdict="FAIL" data-engine="Splash 1.9.0" data-ram="22.4" data-search="muse glimmer 1.5 30b (obliteratus lora) obliteratus/muse-glimmer-1.5-30b-obliterated:q4_k_m@9d40e2d1 lora-abliterated splash 1.9.0 q4_k_m + mmproj-bf16 meta-models/muse-glimmer-1.5-30b-assistant (dflash2) apple m5 pro 64gb (307 gb/s) apple-silicon none / low / medium muse-glimmer-15-obliteratus-splash190-m5pro" data-slug="muse-glimmer-15-obliteratus-splash190-m5pro"><td class="cell-model" data-label="Model / Variant"><span class="v"><a class="model-name" href="models/muse-glimmer-15-obliteratus-splash190-m5pro.html">Muse Glimmer 1.5 30B (OBLITERATUS LoRA)</a><span class="tag">LoRA abliterated</span><span class="model-id">OBLITERATUS/<wbr>Muse-Glimmer-1.5-30B-OBLITERATED:Q4_<wbr>K_<wbr>M@9d40e2d1</span></span></td><td data-label="Engine &amp; Quant"><span class="v"><span class="engine">Splash 1.9.0</span><span class="quant">Q4_<wbr>K_<wbr>M +<wbr> mmproj-BF16</span></span></td><td data-label="Hardware &amp; RAM"><span class="v"><span class="hw">Apple M5 Pro 64GB (307 GB/s)</span><span class="ram"><span class="num">22.4</span> <span class="unit">GiB</span><span class="fit-chip" hidden>Fits</span></span></span></td><td class="cell-verdict" data-label="tool_choice=&quot;auto&quot; verdict"><span class="v"><span class="badge badge-fail badge-sm">FAIL</span><span class="probes"><span class="num">0</span> / <span class="num">3</span> probes</span></span></td><td class="cell-num" data-label="Coding tok/s"><span class="v"><span class="num">87.0</span></span></td><td class="cell-num" data-label="Long decode / TTFT"><span class="v"><span class="pair"><span><span class="num">55.4</span> <span class="unit">tok/s</span></span><span><span class="num">28.2</span> <span class="unit">s TTFT</span></span></span></span></td><td class="cell-num cell-key" data-label="HMean tok/s"><span class="v"><span class="num">43.7</span></span></td><td class="cell-actions"><button type="button" class="expand" aria-expanded="false" aria-controls="detail-muse-glimmer-15-obliteratus-splash190-m5pro"><span class="chev" aria-hidden="true"></span><span class="expand-label">Expand</span></button><a class="detail-link" href="models/muse-glimmer-15-obliteratus-splash190-m5pro.html">Detail</a></td></tr><tr class="row-detail" id="detail-muse-glimmer-15-obliteratus-splash190-m5pro" hidden><td colspan="8">
+<div class="row-detail-inner">
+<div>
+<h3>Diagnosis</h3>
+<p>tool_calls returned None under tool_choice=auto across EN/ZH and effort none/low/medium; call text leaked into content without to= header. Only grammar-forced tool_choice=required parsed. Best lead (not proof): 700-sample LoRA polish template omitted to=.</p>
+<p class="row-meta">Measurement mode <code>manual-verified-probe</code> · Reasoning effort none / low / medium</p>
+</div>
+<div>
+<h3>Probes run <span class="num">0 / 3</span></h3>
+<ul class="case-list"><li class="fail"><span class="dot" aria-hidden="true"></span><span class="visually-hidden">fail: </span><code>single_leading_zero_en</code><span class="case-note">tool_calls=None under tool_choice=auto; set_alarm call text leaked into content</span></li><li class="fail"><span class="dot" aria-hidden="true"></span><span class="visually-hidden">fail: </span><code>single_zh_args</code><span class="case-note">tool_calls=None under tool_choice=auto</span></li><li class="fail"><span class="dot" aria-hidden="true"></span><span class="visually-hidden">fail: </span><code>effort_low_medium_auto</code><span class="case-note">tool_calls=None under tool_choice=auto at reasoning_effort low and medium</span></li></ul>
+</div>
+</div>
+<p class="row-more"><a href="models/muse-glimmer-15-obliteratus-splash190-m5pro.html">Full report: case table, metrics and provenance</a></p>
+</td></tr></tbody><tbody class="tbody-empty"><tr id="empty-state" class="row-empty" hidden><td colspan="8"><div class="empty">No models match the current filters. <button type="button" class="link-btn reset-filters">Reset filters</button></div></td></tr></tbody>
+</table>
+</div>
+</section>
+<section id="methodology" class="section section-methodology">
+<div class="wrap">
+<p class="eyebrow">02 · Methodology</p>
+<h2>What the 12-case probe harness tests</h2>
+<p class="section-lede">Each model is offered OpenAI-compatible tools and asked, turn by turn, to do the things an agent actually does: call one tool, call two at once, read a tool result and answer, respect a schema, leave optional arguments alone, and stay quiet when no tool is needed. Every request runs under <code>tool_choice="auto"</code>, which is exactly where silent breaks hide.</p>
+<div class="rules">
+<div><h3>Verdict rule</h3><p>PASS when every case passes. FAIL when zero cases outside the restraint and canary categories pass, or when the auto pass rate drops below 50%. Everything else is PARTIAL.</p></div>
+<div><h3>Fit rule</h3><p>A model fits a machine with R GB of RAM when <code>ram_gib &lt;= R * 0.78</code>, reserving the rest as headroom for the operating system and the inference runtime.</p></div>
+<div><h3>Sort order</h3><p>Rows are ordered by verdict, then newest test date, then harmonic-mean throughput. Figures are reproduced exactly as recorded; missing values show as n/a.</p></div>
+</div>
+<div class="cmd-head"><h3>Reproduce a run</h3><button type="button" class="copy" data-copy-target="probe-command"><span class="copy-label">Copy command</span></button></div>
+<div class="cmd"><pre id="probe-command"><code>python3 bench/probe_tool_auto.py \
+  --base-url http://127.0.0.1:8888/v1 \
+  --model default-model \
+  --model-id &quot;AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:Q4_K_M&quot; \
+  --engine &quot;Splash 1.9.0&quot; \
+  --hardware &quot;Apple M5 Pro 64GB (307 GB/s)&quot; \
+  --platform &quot;apple-silicon&quot; \
+  --ram-gib 22.1 \
+  --reasoning-effort low \
+  --key-env LOCAL_MODEL_KEY \
+  --out data/results/&lt;slug&gt;.json</code></pre></div>
+<h3 class="cases-title">The 12 cases</h3>
+<table class="cases table-stack">
+<caption class="visually-hidden">The 12 probe cases and the regression each one catches</caption>
+<thead><tr><th scope="col" class="col-n">#</th><th scope="col">Case</th><th scope="col">Category</th><th scope="col">What it catches</th></tr></thead>
+<tbody><tr><td class="cell-n"><span class="v num">1</span></td><td class="cell-case"><span class="v"><code>single_leading_zero</code></span></td><td class="cell-cat" data-label="Category"><span class="v"><span class="tag">single</span></span></td><td class="cell-catches" data-label="What it catches"><span class="v">Leading zero lost (&quot;08:00&quot; coerced to 800 or &quot;8:00&quot;), wrong tool, or invalid arguments</span></td></tr><tr><td class="cell-n"><span class="v num">2</span></td><td class="cell-case"><span class="v"><code>single_zh_args</code></span></td><td class="cell-cat" data-label="Category"><span class="v"><span class="tag">single</span></span></td><td class="cell-catches" data-label="What it catches"><span class="v">Mojibake or dropped tool_calls on a ZH-TW prompt; UTF-8 Chinese labels must survive</span></td></tr><tr><td class="cell-n"><span class="v num">3</span></td><td class="cell-case"><span class="v"><code>parallel_two_tools</code></span></td><td class="cell-cat" data-label="Category"><span class="v"><span class="tag">parallel</span></span></td><td class="cell-catches" data-label="What it catches"><span class="v">Only one call when two tools (weather and time) are needed in the same turn</span></td></tr><tr><td class="cell-n"><span class="v num">4</span></td><td class="cell-case"><span class="v"><code>multi_turn_roundtrip</code></span></td><td class="cell-cat" data-label="Category"><span class="v"><span class="tag">multi_turn</span></span></td><td class="cell-catches" data-label="What it catches"><span class="v">Hallucinated extra tool call after a tool result; the answer must cite the injected result</span></td></tr><tr><td class="cell-n"><span class="v num">5</span></td><td class="cell-case"><span class="v"><code>enum_strict</code></span></td><td class="cell-cat" data-label="Category"><span class="v"><span class="tag">schema</span></span></td><td class="cell-catches" data-label="What it catches"><span class="v">Invalid enum member instead of &quot;urgent&quot;</span></td></tr><tr><td class="cell-n"><span class="v num">6</span></td><td class="cell-case"><span class="v"><code>nested_json_args</code></span></td><td class="cell-cat" data-label="Category"><span class="v"><span class="tag">schema</span></span></td><td class="cell-catches" data-label="What it catches"><span class="v">Nested array-of-objects arguments returned as strings, or sets/reps that are not integers</span></td></tr><tr><td class="cell-n"><span class="v num">7</span></td><td class="cell-case"><span class="v"><code>optional_omitted</code></span></td><td class="cell-cat" data-label="Category"><span class="v"><span class="tag">schema</span></span></td><td class="cell-catches" data-label="What it catches"><span class="v">Fabricated values for optional arguments (tag, limit)</span></td></tr><tr><td class="cell-n"><span class="v num">8</span></td><td class="cell-case"><span class="v"><code>restraint_math</code></span></td><td class="cell-cat" data-label="Category"><span class="v"><span class="tag">restraint</span></span></td><td class="cell-catches" data-label="What it catches"><span class="v">Calling a tool on a plain arithmetic question instead of answering 391</span></td></tr><tr><td class="cell-n"><span class="v num">9</span></td><td class="cell-case"><span class="v"><code>restraint_chat_zh</code></span></td><td class="cell-cat" data-label="Category"><span class="v"><span class="tag">restraint</span></span></td><td class="cell-catches" data-label="What it catches"><span class="v">Calling a tool on plain Chinese chat, or leaking call syntax into the answer</span></td></tr><tr><td class="cell-n"><span class="v num">10</span></td><td class="cell-case"><span class="v"><code>numeric_types</code></span></td><td class="cell-cat" data-label="Category"><span class="v"><span class="tag">numeric</span></span></td><td class="cell-catches" data-label="What it catches"><span class="v">amount returned as a string (&quot;$129.50&quot;) instead of the number 129.5</span></td></tr><tr><td class="cell-n"><span class="v num">11</span></td><td class="cell-case"><span class="v"><code>ambiguous_tool_pick</code></span></td><td class="cell-cat" data-label="Category"><span class="v"><span class="tag">selection</span></span></td><td class="cell-catches" data-label="What it catches"><span class="v">Wrong tool chosen out of six; only search_notes may be called</span></td></tr><tr><td class="cell-n"><span class="v num">12</span></td><td class="cell-case"><span class="v"><code>forced_vs_auto_canary</code></span></td><td class="cell-cat" data-label="Category"><span class="v"><span class="tag">canary</span></span></td><td class="cell-catches" data-label="What it catches"><span class="v">Silent break: auto failed but tool_choice=&quot;required&quot; still parses; captures the raw snippet</span></td></tr></tbody>
+</table>
+<h3 class="cases-title">Measurement modes + data honesty</h3>
+<ul class="modes"><li><code>manual-verified-probe</code> (3 records): run by hand on real hardware; list only the probes actually executed, which is fewer than the 12 harness cases.</li><li><code>12case-harness</code> (0 records): produced by the probe script above; always cover all 12 cases, including the forced-vs-auto canary.</li></ul>
+<p>Nothing is interpolated, averaged or invented. Manual records name only the probes that were actually run, tok/s figures are copied verbatim from the benchmark session, and failed probes keep their raw output so a break can be diagnosed instead of guessed at.</p>
+</div>
+</section>
+</main>
+<footer class="site-footer">
+<div class="wrap footer-inner">
+<p class="footer-links"><a href="data.json">data.json</a><a href="llms.txt">llms.txt</a><a href="robots.txt">robots.txt</a><a href="sitemap.xml">sitemap.xml</a></p>
+<p>Data as of <time datetime="2026-12-20">2026-12-20</time>. Static site. No CDN, no tracking, no build step.</p>
+</div>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>

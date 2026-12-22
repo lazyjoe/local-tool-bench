@@ -1,0 +1,58 @@
+{
+  "schema_version": "1.0",
+  "measurement_mode": "manual-verified-probe",
+  "slug": "qwen4-35b-a3b-uncensored-omlx087-m5pro",
+  "tested_at": "2026-12-20",
+  "model_id": "dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
+  "display_name": "Qwen4-35B-A3B Uncensored (MTP + PLE Offload)",
+  "variant_type": "stock-uncensored",
+  "engine": "oMLX 0.8.7",
+  "quant": "oQ4e-mtp + qwen4_ple_ssd_offload=true",
+  "draft_model": "Built-in Lightning MTP",
+  "hardware": "Apple M5 Pro 64GB (307 GB/s)",
+  "platform": "apple-silicon",
+  "ram_gib": 21.92,
+  "reasoning_effort": "off / on",
+  "verdict": "PASS",
+  "auto_tool_pass_rate": 100.0,
+  "passed_cases": 2,
+  "total_cases": 2,
+  "forced_fallback_passed": null,
+  "metrics": {
+    "coding_tok_s": 118.6,
+    "zh_tok_s": 98.3,
+    "en_tok_s": 97.5,
+    "long_decode_tok_s": 96.3,
+    "cold_prefill_tok_s": 3340.0,
+    "ttft_s": 8.04,
+    "hmean_tok_s": 101.9,
+    "long_doc_tokens": 26838,
+    "dflash2_coding_tok_s": 154.9,
+    "dflash2_zh_tok_s": 86.3
+  },
+  "diagnosis": "Built-in MTP + qwen4_ple_ssd_offload saved 12.52 GB RAM (34.44 -> 21.92 GiB) with zero speed loss and 100% auto tool-call pass. Note: pairing stock DFlash2 with uncensored weights boosted coding to 154.9 tok/s but sank Chinese to 86.3 tok/s.",
+  "source_note": "Manual verified probe: hand-run on the operator's own machine (2026-12-20). Only the sub-cases listed under cases were tested; tok/s figures are reproduced verbatim from the same benchmark session. No public evidence post linked.",
+  "evidence_url": "",
+  "cases": [
+    {
+      "case_id": "single_leading_zero_think_off",
+      "category": "single",
+      "passed": true,
+      "latency_ms": null,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reason": "ok",
+      "note": "08:00 preserved (thinking off)"
+    },
+    {
+      "case_id": "single_leading_zero_think_on",
+      "category": "single",
+      "passed": true,
+      "latency_ms": null,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reason": "ok",
+      "note": "08:00 preserved (thinking on)"
+    }
+  ]
+}

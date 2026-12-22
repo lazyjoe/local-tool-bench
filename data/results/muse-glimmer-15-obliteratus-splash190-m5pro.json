@@ -1,0 +1,66 @@
+{
+  "schema_version": "1.0",
+  "measurement_mode": "manual-verified-probe",
+  "slug": "muse-glimmer-15-obliteratus-splash190-m5pro",
+  "tested_at": "2026-12-20",
+  "model_id": "OBLITERATUS/Muse-Glimmer-1.5-30B-OBLITERATED:Q4_K_M@9d40e2d1",
+  "display_name": "Muse Glimmer 1.5 30B (OBLITERATUS LoRA)",
+  "variant_type": "lora-abliterated",
+  "engine": "Splash 1.9.0",
+  "quant": "Q4_K_M + mmproj-BF16",
+  "draft_model": "meta-models/Muse-Glimmer-1.5-30B-assistant (DFlash2)",
+  "hardware": "Apple M5 Pro 64GB (307 GB/s)",
+  "platform": "apple-silicon",
+  "ram_gib": 22.4,
+  "reasoning_effort": "none / low / medium",
+  "verdict": "FAIL",
+  "auto_tool_pass_rate": 0.0,
+  "passed_cases": 0,
+  "total_cases": 3,
+  "forced_fallback_passed": true,
+  "metrics": {
+    "coding_tok_s": 87.0,
+    "zh_tok_s": 27.6,
+    "en_tok_s": 38.7,
+    "long_decode_tok_s": 55.4,
+    "cold_prefill_tok_s": 736.2,
+    "ttft_s": 28.2,
+    "hmean_tok_s": 43.7,
+    "low_coding_tok_s": 44.9,
+    "low_zh_tok_s": 32.6,
+    "long_doc_tokens": 20742
+  },
+  "diagnosis": "tool_calls returned None under tool_choice=auto across EN/ZH and effort none/low/medium; call text leaked into content without to= header. Only grammar-forced tool_choice=required parsed. Best lead (not proof): 700-sample LoRA polish template omitted to=.",
+  "source_note": "Manual verified probe: hand-run on the operator's own machine (2026-12-20). Only the sub-cases listed under cases were tested; tok/s figures are reproduced verbatim from the same benchmark session.",
+  "evidence_url": "https://x.com/iamlazyjoe/status/2135001088827011146",
+  "cases": [
+    {
+      "case_id": "single_leading_zero_en",
+      "category": "single",
+      "passed": false,
+      "latency_ms": null,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reason": "tool_calls=None under tool_choice=auto; set_alarm call text leaked into content",
+      "raw_content_preview": "<|start|>assistant<|message|>set_alarm<|message|><atem:function_calls>"
+    },
+    {
+      "case_id": "single_zh_args",
+      "category": "single",
+      "passed": false,
+      "latency_ms": null,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reason": "tool_calls=None under tool_choice=auto"
+    },
+    {
+      "case_id": "effort_low_medium_auto",
+      "category": "effort",
+      "passed": false,
+      "latency_ms": null,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reason": "tool_calls=None under tool_choice=auto at reasoning_effort low and medium"
+    }
+  ]
+}

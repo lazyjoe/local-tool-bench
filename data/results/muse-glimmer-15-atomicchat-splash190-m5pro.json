@@ -1,0 +1,77 @@
+{
+  "schema_version": "1.0",
+  "measurement_mode": "manual-verified-probe",
+  "slug": "muse-glimmer-15-atomicchat-splash190-m5pro",
+  "tested_at": "2026-12-20",
+  "model_id": "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:Q4_K_M@8ef2a4b6",
+  "display_name": "Muse Glimmer 1.5 30B (AtomicChat Dec 19)",
+  "variant_type": "linear-ablation",
+  "engine": "Splash 1.9.0",
+  "quant": "Q4_K_M + mmproj-BF16",
+  "draft_model": "meta-models/Muse-Glimmer-1.5-30B-assistant (DFlash2)",
+  "hardware": "Apple M5 Pro 64GB (307 GB/s)",
+  "platform": "apple-silicon",
+  "ram_gib": 22.1,
+  "reasoning_effort": "none / low",
+  "verdict": "PASS",
+  "auto_tool_pass_rate": 100.0,
+  "passed_cases": 4,
+  "total_cases": 4,
+  "forced_fallback_passed": null,
+  "metrics": {
+    "coding_tok_s": 86.2,
+    "zh_tok_s": 31.8,
+    "en_tok_s": 39.2,
+    "long_decode_tok_s": 61.4,
+    "cold_prefill_tok_s": 739.1,
+    "ttft_s": 28.1,
+    "hmean_tok_s": 47.2,
+    "low_coding_tok_s": 68.1,
+    "low_zh_tok_s": 33.7,
+    "long_doc_tokens": 20742
+  },
+  "diagnosis": "Pure linear ablation preserved <|start|>assistant to=<tool> routing header; all auto tool calls parsed natively on Splash 1.9.0.",
+  "source_note": "Manual verified probe: hand-run on the operator's own machine (2026-12-20). Only the sub-cases listed under cases were tested; tok/s figures are reproduced verbatim from the same benchmark session.",
+  "evidence_url": "https://x.com/iamlazyjoe/status/2135001088827011146",
+  "cases": [
+    {
+      "case_id": "single_leading_zero",
+      "category": "single",
+      "passed": true,
+      "latency_ms": 2980,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reason": "ok",
+      "note": "08:00 preserved; 2.98s at reasoning_effort=none, 1.85s at reasoning_effort=low"
+    },
+    {
+      "case_id": "parallel_two_tools",
+      "category": "parallel",
+      "passed": true,
+      "latency_ms": null,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reason": "ok",
+      "note": "get_weather + get_time returned in parallel tool_calls"
+    },
+    {
+      "case_id": "multi_turn_roundtrip",
+      "category": "multi_turn",
+      "passed": true,
+      "latency_ms": null,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reason": "ok"
+    },
+    {
+      "case_id": "vision_red_color",
+      "category": "vision",
+      "passed": true,
+      "latency_ms": 510,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reason": "ok",
+      "note": "0.51s"
+    }
+  ]
+}
