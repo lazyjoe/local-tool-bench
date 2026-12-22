@@ -1192,58 +1192,65 @@ def rule_declarations(css, selector):
 
 
 # ----------------------------------------------------------------------------------------------
-# CSS regression: the 390px layout must never overflow horizontally
+# CSS regression: the Variant C layout guards
 # ----------------------------------------------------------------------------------------------
+def flatten(css):
+    """Strip line indentation so rule_declarations() also sees rules inside @media blocks."""
+    return "\n".join(line.strip() for line in css.splitlines())
+
+
 def assert_mobile_overflow_guards(testcase, css):
     """All the rules that keep the page inside a 390px (and narrower) viewport."""
     # Safety net only: the real fixes are the wrap / min-width guards below.
     testcase.assertIn("html, body { overflow-x: clip; }", css)
-    # Callout card: grid children may shrink below min-content and never exceed the card.
-    testcase.assertIn(".callout-grid > * { min-width: 0; max-width: 100%; }", css)
-    for selector in (".callout-box", ".callout h2", ".callout .label", ".callout pre.raw, td pre.raw"):
+    # No grid track may keep an `auto` minimum: a bare `1fr` track grows to its content's min-content,
+    # so every flexible track is written as minmax(0, 1fr).
+    for value in re.findall(r"grid-template-columns:([^;}]*);", css):
+        testcase.assertNotRegex(value, r"(?<![\w.])1fr(?!\))", "bare 1fr track in: %s" % value)
+    testcase.assertIn("minmax(0, 440px) minmax(0, 1fr)", rule_declarations(css, ".hero .wrap"))
+    testcase.assertIn(".hero .wrap { grid-template-columns: minmax(0, 1fr); }", flatten(media_block(css, "max-width: 1139px")))
+    testcase.assertIn(".row { grid-template-columns: repeat(2, minmax(0, 1fr)); }", flatten(media_block(css, "max-width: 639px")))
+    for selector in (".c", ".det > *", ".slide > div", ".f", ".area"):
         testcase.assertIn("min-width: 0;", rule_declarations(css, selector), selector)
-    for selector in (".callout-box", ".callout .label", ".callout pre.raw, td pre.raw"):
-        testcase.assertIn("max-width: 100%;", rule_declarations(css, selector), selector)
-    # The headline keeps its 40em reading measure on desktop and is capped at the card width on mobile.
-    testcase.assertIn("max-width: 40em; min-width: 0;", rule_declarations(css, ".callout h2"))
-    testcase.assertIn(".callout h2 { font-size: 21px; max-width: 100%; }", media_block(css, "max-width: 719px"))
-    label = rule_declarations(css, ".callout .label")
-    testcase.assertIn("display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;", label)
-    testcase.assertIn("overflow-wrap: anywhere;", rule_declarations(css, ".callout .label code"))
-    raw = rule_declarations(css, ".callout pre.raw, td pre.raw")
+    testcase.assertIn("minmax(104px, 34%) minmax(0, 1fr)", media_block(css, "max-width: 719px"))  # stacked table cells
+    raw = rule_declarations(css, "pre.raw")
     testcase.assertIn("overflow-wrap: anywhere;", raw)
     testcase.assertIn("word-break: break-word;", raw)
-    testcase.assertIn("overflow-wrap: anywhere;", rule_declarations(css, ".callout h2 code"))
-    # FAIL and PASS descriptions line up: every status badge (or n/a) in the mini table is 68px wide.
-    testcase.assertIn(
-        ".mini .badge, .mini td .na { display: inline-flex; align-items: center; min-width: 68px; "
-        "justify-content: center; text-align: center; }",
-        css,
-    )
-    # No grid track may keep an `auto` minimum: a bare `1fr` track grows to its content's min-content.
-    for query in ("max-width: 959px", "max-width: 719px"):
-        block = media_block(css, query)
-        for value in re.findall(r"grid-template-columns:([^;]*);", block):
-            testcase.assertNotRegex(value.strip(), r"^(?:[\w.]+\s+)*1fr(?:\s+[\w.]+)*$", "%s: %s" % (query, value))
-    # Stacked cards (leaderboard rows and detail-page case rows): value column shrinks, long ids wrap.
-    testcase.assertIn("minmax(112px, 36%) minmax(0, 1fr)", media_block(css, "max-width: 959px"))
-    testcase.assertIn("minmax(100px, 32%) minmax(0, 1fr)", media_block(css, "max-width: 959px"))
-    testcase.assertIn("minmax(108px, 36%) minmax(0, 1fr)", media_block(css, "max-width: 719px"))
-    testcase.assertIn("overflow-wrap: anywhere;", rule_declarations(css, ".cases-detail .cell-case code"))
-    mobile = media_block(css, "max-width: 719px")
-    # Stats strip: two clean columns, every row divided, odd last cell spans the full row (no L-shaped gap).
-    testcase.assertIn(".stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }", mobile)
-    testcase.assertIn(".stat:nth-child(2n) { padding-left: 16px; border-left: 1px solid var(--rule); }", mobile)
-    testcase.assertIn(".stat:nth-child(n+3) { border-top: 1px solid var(--rule); }", mobile)
-    testcase.assertIn(".stat:last-child:nth-child(odd) { grid-column: 1 / -1; }", mobile)
-    # Hero headline: readable mobile size, wraps, and the inline tool_choice token can break.
-    testcase.assertIn(".hero h1 { font-size: clamp(26px, 7.2vw, 34px); overflow-wrap: break-word; max-width: 100%; }", mobile)
-    testcase.assertIn(".hero h1 code { font-size: .78em; overflow-wrap: anywhere; word-break: break-word; }", mobile)
-    testcase.assertIn(".callout-grid { grid-template-columns: minmax(0, 1fr); gap: 20px; }", mobile)
+    testcase.assertIn("max-width: 100%;", raw)
+
+
+def assert_variant_c_fixes(testcase, css):
+    """The CSS side of the critic's Major-1, Major-2 and Minor-1 fixes."""
+    wide = flatten(media_block(css, "min-width: 1140px"))
+    narrow = flatten(media_block(css, "max-width: 639px"))
+    # Major-2: the 1280x800 fold budget (wider model column, tighter hero, shorter plot).
+    testcase.assertIn("minmax(0, 1fr) 168px 196px 78px 74px 78px 58px 92px 28px", rule_declarations(wide, ".hd, .row"))
+    testcase.assertIn("padding: 8px 0;", rule_declarations(wide, ".row"))
+    testcase.assertIn("min-height: 205px;", rule_declarations(css, ".pl"))
+    testcase.assertIn("font: 700 52px/.95 var(--cond);", rule_declarations(css, "h1"))
+    testcase.assertIn("border: 1px solid var(--ln2);", rule_declarations(css, ".plot"))
+    testcase.assertIn("padding-top: 10px; padding-bottom: 10px;", rule_declarations(css, ".hero .wrap"))
+    testcase.assertIn("[data-fit]:empty { display: none; }", css)
+    # Minor-1: the column header stays pinned while a long table scrolls.
+    testcase.assertIn("position: sticky; top: 0; z-index: 10; background: var(--bg);", rule_declarations(wide, ".hd"))
+    testcase.assertIn("border-bottom: 1px solid var(--ink);", rule_declarations(css, ".hd"))
+    # Major-1: on narrow screens a right-hand label is anchored to the right edge and capped so that,
+    # by construction, its box can never cross the dashed line (left edge >= line + 8px).
+    be = rule_declarations(narrow, ".lbl.be")
+    testcase.assertIn("left: auto; right: 6px;", be)
+    testcase.assertIn("transform: translateY(-50%);", be)
+    testcase.assertIn("max-width: calc(100% - (100% * var(--line-v, 0) / var(--xmax)) - 14px);", be)
+    testcase.assertIn("max-width: calc(100% * var(--v) / var(--xmax));", rule_declarations(narrow, ".lbl.le"))
+    testcase.assertIn("--xmax: var(--x-narrow);", rule_declarations(narrow, ".pl"))
+    testcase.assertIn("--xmax: var(--x-desk);", rule_declarations(css, ".pl"))
+    # Labels sit on the grid, so they get the page background to stay legible in both themes.
+    testcase.assertIn("background: var(--bg);", rule_declarations(css, ".lbl"))
+    testcase.assertIn("background: var(--bg);", rule_declarations(css, ".same"))
+    testcase.assertIn(".y0 { bottom: 0; left: 0; }", narrow)  # "None pass" leaves the bottom band
 
 
 # ----------------------------------------------------------------------------------------------
-# build_site.py on the 3 real seed records
+# build_site.py on the 3 real seed records (Variant C Lab Spec Sheet)
 # ----------------------------------------------------------------------------------------------
 class SiteBuildTests(NoNetworkTestCase):
     def setUp(self):
@@ -1254,6 +1261,7 @@ class SiteBuildTests(NoNetworkTestCase):
         self.paths = [str(Path(p)) for p in build_site.build(str(DATA_DIR), str(self.out), SITE_URL)]
         self.rel = {Path(p).relative_to(self.out).as_posix() for p in self.paths}
         self.on_disk = {p.relative_to(self.out).as_posix() for p in self.out.rglob("*") if p.is_file()}
+        self.records = {r["slug"]: r for r in build_site.load_results(DATA_DIR)}
 
     def read(self, rel):
         return (self.out / rel).read_text(encoding="utf-8")
@@ -1277,8 +1285,11 @@ class SiteBuildTests(NoNetworkTestCase):
             self.assertTrue(checker.description and len(checker.description) > 20, prefix + "missing meta description")
             self.assertRegex(raw, r"<html[^>]*\slang=\"en\"", prefix)
             self.assertIn('<link rel="icon" href="data:,">', raw, prefix)
+            self.assertIn('<link rel="canonical" href="' + SITE_URL, raw, prefix)
             self.assertEqual([i for i, n in checker.ids.items() if n > 1], [], prefix + "duplicate ids")
             self.assertGreaterEqual(len(checker.jsonld), 1, prefix + "no JSON-LD")
+            self.assertIn('id="theme"', raw, prefix + "theme toggle missing")
+            self.assertIn("<main", raw, prefix + "missing <main> landmark")
 
     def test_data_json_is_the_combined_dataset_with_no_invented_models(self):
         data = json.loads(self.read("data.json"))
@@ -1296,35 +1307,177 @@ class SiteBuildTests(NoNetworkTestCase):
 
     def test_index_lists_exactly_the_three_models_in_sorted_order(self):
         index = self.read("index.html")
-        rows = list(dict.fromkeys(re.findall(r'data-slug="([^"]+)"', index)))
+        rows = re.findall(r'<article class="rec" id="[^"]+" data-rec="([^"]+)"', index)
         self.assertEqual(rows, EXPECTED_SORTED_SLUGS)
         for slug in SEED_SLUGS:
-            self.assertIn("models/%s.html" % slug, index)
+            self.assertIn('href="models/%s.html"' % slug, index)
+            # every record is also plotted: one point and one label carry its slug
+            self.assertEqual(len(re.findall(r'data-slug="%s"' % slug, index)), 2, slug)
+        self.assertEqual(index.count('class="rig"'), 1)  # all three records come from one machine
         nodes = [n for block in check_html(self.out / "index.html")[1].jsonld for n in iter_jsonld_nodes(block)]
         item_lists = [n for n in nodes if n.get("@type") == "ItemList"]
         self.assertEqual(len(item_lists), 1)
         self.assertEqual(len(item_lists[0]["itemListElement"]), 3)
-        self.assertTrue(any(n.get("@type") in ("WebSite", "Dataset") for n in nodes))
+        self.assertTrue(any(n.get("@type") == "WebSite" for n in nodes))
+        self.assertTrue(any(n.get("@type") == "Dataset" for n in nodes))
 
-    def test_no_em_dash_anywhere_in_site_prose(self):
-        for rel in sorted(r for r in self.on_disk if r.endswith((".html", ".txt"))):
+    def test_no_em_dash_anywhere_in_the_generated_site(self):
+        for rel in sorted(self.on_disk):
             self.assertNotIn("\u2014", self.read(rel), rel)
             self.assertNotIn("&mdash;", self.read(rel), rel)
 
-    def test_index_has_hero_filters_table_callout_methodology_and_footer(self):
-        index = self.read("index.html")
-        self.assertIn('Real-hardware <code>tool_choice="auto"</code> compatibility for local LLMs', index)
-        self.assertIn("not just tok/s", index)
-        for needle in ("Apple Silicon", "coming soon", 'id="leaderboard"', "Can it fit", "16 GB", "24 GB", "32 GB", "64 GB", "128 GB", "0.78", 'id="methodology"', "llms.txt", "sitemap.xml", "data.json", "probe_tool_auto.py", "PASS", "PARTIAL", "FAIL"):
-            self.assertIn(needle, index, needle)
-        self.assertIn('id="failure-callout"', index)
-        callout = index[index.index('id="failure-callout"'):]
-        callout = callout[: callout.index("</aside>")]
-        self.assertIn(html.escape(LEAK), callout)
-        self.assertIn("required", callout)
-        self.assertIn("700-sample LoRA polish template omitted to=", callout)
+    def test_no_mockup_preview_artifacts(self):
+        """The mockup's preview capsule, sim note and placeholder rows never reach the site."""
+        for rel in sorted(self.on_disk):
+            text = self.read(rel)
+            for needle in ('class="pv"', "simnote", "Preview only", "Preview. Not part of the site", "Placeholder", "preview=sim"):
+                self.assertNotIn(needle, text, "%s contains %r" % (rel, needle))
+        self.assertNotRegex(self.read("style.css"), r"(?<![\w-])\.pv(?![\w-])")
+        self.assertNotIn("placeholder", self.read("app.js").lower())
 
-    def test_model_pages_have_full_detail_and_json_ld(self):
+    def test_council_honesty_rules(self):
+        """BLOCKER 1-3: configuration-level attribution, no ranking claim, no pricing, no phantom lab."""
+        index = self.read("index.html").lower()
+        for needle in (
+            "initial investigation", "this configuration only, not the base model", "coding tok/s",
+            "87 tok/s", "(0/3 observed)", "12/12 probes", "same base model", "not a calibrated benchmark",
+            "pass counts are not directly comparable",
+            'tool_choice="auto"', "report a reproducible failure", "12case-harness", "manual-verified-probe",
+            "apple silicon",
+        ):
+            self.assertIn(needle, index, needle)
+        for banned in ("coming soon", "hire me", "pricing", "price", "consult", "usd", "sponsor", "donate",
+                       "faster", "laboratory", "is broken", "multi-machine", "cuda"):
+            self.assertNotIn(banned, index, banned)
+            self.assertNotIn(banned, index, banned)
+        footer = index[index.index('<footer id="footer">'):]
+        self.assertIn('href="index.html#methodology">report a reproducible failure', footer)
+        self.assertNotIn("<table", footer)
+        self.assertIn("initial investigation: 3 configurations tested on 1 machine", footer)
+        self.assertIn("initial investigation", self.read("llms.txt").lower())
+
+    def test_hero_story_is_derived_from_the_records(self):
+        records = list(self.records.values())
+        good, bad = build_site.pick_story(records)
+        self.assertEqual((good["slug"], bad["slug"]), (SEED_SLUGS[0], SEED_SLUGS[1]))
+        copy = build_site.hero_copy(good, bad)
+        self.assertIn("Same base model, same Splash 1.9.0 engine, same Mac.", copy)
+        self.assertIn("one build passed 12/12 probes while the other returned zero tool calls (0/3 observed)", copy)
+        rows = dict(build_site.held_rows(good, bad))
+        self.assertEqual(rows["Model"], "Muse Glimmer 1.5 30B")
+        self.assertEqual(rows["Probes"], "12-case harness, and 3 run by hand")
+        self.assertEqual([build_site.short_name(r) for r in records], ["AtomicChat", "Qwen4-35B-A3B", "OBLITERATUS"])
+        index = self.read("index.html")
+        self.assertIn('<h1 id="hero-title"><span class="h-k">Coding tok/s, OBLITERATUS build</span>87 tok/s &#8800;<br>usable agent</h1>', index)
+        self.assertIn("Muse Glimmer 1.5 30B", index)
+        # graceful fallbacks: no pair, no records, or a FAIL on another machine
+        qwen = [self.records[SEED_SLUGS[2]]]
+        self.assertEqual(build_site.pick_story(qwen), (None, None))
+        fallback = build_site.hero_html(qwen)
+        self.assertIn("1 configuration probed", fallback)
+        self.assertIn("not a like-for-like ranking", fallback)
+        self.assertNotIn("&#8800;", fallback)
+        empty = build_site.hero_html([])
+        self.assertIn("No records yet", empty)
+        self.assertIn("No records to plot", empty)
+        self.assertIn('class="none">No records to plot', build_site.plot_html([]))
+        other_machine = json.loads(json.dumps(self.records[SEED_SLUGS[1]]))
+        other_machine["hardware"] = "Other machine"
+        self.assertEqual(build_site.pick_story([self.records[SEED_SLUGS[0]], other_machine]), (None, None))
+        other_engine = json.loads(json.dumps(self.records[SEED_SLUGS[1]]))
+        other_engine["engine"] = "Other engine"
+        self.assertEqual(build_site.pick_story([self.records[SEED_SLUGS[0]], other_engine]), (None, None))
+
+    def test_plot_labels_sit_on_the_safe_side_of_the_story_line(self):
+        """Major-1 at the source: Qwen4 is a right-hand label, the story pair are left-hand labels."""
+        model = build_site.plot_model(list(self.records.values()))
+        self.assertEqual(model["xmax"], 140)
+        self.assertEqual(model["xmax_narrow"], 160)  # more headroom on narrow screens
+        self.assertEqual(model["ticks"], [40, 80, 120])
+        self.assertEqual(model["line"], 87.0)
+        self.assertEqual(model["side"][SEED_SLUGS[2]], "be")
+        self.assertEqual(model["side"][SEED_SLUGS[0]], "le")
+        self.assertEqual(model["side"][SEED_SLUGS[1]], "le")
+        self.assertTrue(model["labels"])
+        index = self.read("index.html")
+        self.assertIn('<span class="drop" data-pair="%s %s" style="--v:87;top:12.5%%;height:75%%"></span>' % (SEED_SLUGS[0], SEED_SLUGS[1]), index)
+        self.assertIn('<p class="same" data-pair="%s %s" style="--v:87;top:50%%">Same base model, engine, quant and Mac</p>' % (SEED_SLUGS[0], SEED_SLUGS[1]), index)
+        self.assertIn('<p class="lbl be" data-slug="%s" style="--v:118.6;top:12.50%%"><b>2 of 2</b>Qwen4-35B-A3B, 118.6</p>' % SEED_SLUGS[2], index)
+        self.assertIn('<p class="lbl le no" data-slug="%s" style="--v:87;top:87.50%%"><b>0 of 3</b>OBLITERATUS, 87.0</p>' % SEED_SLUGS[1], index)
+        self.assertIn('<div class="pl" style="--x-desk:140;--x-narrow:160">', index)
+        self.assertIn('<div class="area" id="area" style="--line-v:87">', index)
+        self.assertIn("<em>Coding tok/s</em>", index)
+        # labels are dropped (points stay) once the plot gets crowded
+        many = [dict(self.records[SEED_SLUGS[0]], slug="m%d" % i, display_name="Model %d (x)" % i) for i in range(9)]
+        self.assertFalse(build_site.plot_model(many)["labels"])
+        self.assertNotIn('class="lbl', build_site.plot_html(many))
+        self.assertEqual(build_site.plot_html(many).count('class="pt'), 9)
+
+    def test_platform_pills_follow_the_data_and_nothing_is_promised(self):
+        """BLOCKER 3: no fake CUDA pill or placeholder band when only Apple Silicon was measured."""
+        index = self.read("index.html")
+        self.assertNotIn("coming soon", index.lower())
+        self.assertNotIn('data-seg="platform"', index)  # one platform: the group is omitted, the rig band names the machine
+        self.assertIn('<h3 class="rig"><b>Apple M5 Pro 64GB (307 GB/s)</b><span>3 records</span></h3>', index)
+        self.assertNotIn("rig soon", index)
+        self.assertIn("Initial investigation: 3 configurations tested on 1 machine.", index)
+        self.assertIn("No other hardware has been measured.", index)
+        for needle in ('data-seg="verdict"', 'data-seg="ram"', 'data-v="24"', 'id="engine"', 'id="search"', 'id="status"', "3 records"):
+            self.assertIn(needle, index, needle)
+
+    def test_every_panel_is_pre_rendered_for_crawlers_and_no_js(self):
+        """SEO/AEO: hero, plot, rows, probe / diagnosis / throughput panels and methodology are in the HTML."""
+        index = self.read("index.html")
+        _, checker = check_html(self.out / "index.html")
+        text = "".join(checker.text)
+        for slug in SEED_SLUGS:
+            record = self.records[slug]
+            self.assertIn(record["display_name"], text, slug)
+            self.assertIn(record["diagnosis"], text, slug)
+            self.assertIn(record["model_id"], text, slug)
+            for case in record["cases"]:
+                self.assertIn(case["case_id"], text, "%s %s" % (slug, case["case_id"]))
+            for value in record["metrics"].values():
+                self.assertTrue(any(r in text for r in renderings(value)), "%s metric %s" % (slug, value))
+            self.assertIn('id="d-%s"' % slug, index)
+        # the raw failure evidence is in the page, token by token, with the annotation
+        for piece in ("&lt;|start|&gt;", ">assistant</span>", "set_alarm", "&lt;atem:function_calls&gt;", "to= missing"):
+            self.assertIn(piece, index, piece)
+        for needle in ('class="hd"', 'id="list"', 'id="methodology"', 'id="cli"', 'data-copy="cli"', "probe_tool_auto.py",
+                       "12case-harness", "manual-verified-probe", "temperature=0", 'src="app.js"', 'id="empty"'):
+            self.assertIn(needle, index, needle)
+        self.assertIn("forced_vs_auto_canary", text)
+        css = self.read("style.css")
+        self.assertIn("html:not(.js) .slide { grid-template-rows: 1fr; visibility: visible; }", css)
+        self.assertIn("html:not(.js) .bar, html:not(.js) .st, html:not(.js) [data-toggle], html:not(.js) .lb { display: none; }", css)
+
+    def test_theme_is_set_before_first_paint_and_toggleable_on_both_pages(self):
+        script = 'localStorage.getItem("ltb-theme")'
+        media = 'matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"'
+        for rel in ("index.html", "models/%s.html" % SEED_SLUGS[1]):
+            page = self.read(rel)
+            self.assertIn("<script>(function(){", page, rel)
+            self.assertIn(script, page, rel)
+            self.assertIn(media, page, rel)
+            self.assertIn('d.setAttribute("data-theme",t);d.className+=" js"', page, rel)
+            # the pre-paint script runs before the stylesheet is even fetched
+            self.assertLess(page.index("localStorage.getItem"), page.index('rel="stylesheet"'), rel)
+            self.assertRegex(page, r'<meta name="color-scheme" content="light dark">')
+            self.assertIn('class="btn" id="theme"', page, rel)
+            self.assertIn('<script src="' + ("app.js" if rel == "index.html" else "../app.js") + '"></script>', page, rel)
+        css = self.read("style.css")
+        self.assertIn('[data-theme="dark"] {', css)
+        self.assertIn('color-scheme:light;', rule_declarations(css, ":root"))
+        self.assertIn('color-scheme:dark;', rule_declarations(css, '[data-theme="dark"]'))
+        self.assertIn('#theme .t-l::before { content: "Dark"; }', css)
+        self.assertIn('[data-theme="dark"] #theme .t-l::before { content: "Light"; }', css)
+        self.assertIn("html:not(.js) #theme { display: none; }", css)
+        js = self.read("app.js")
+        self.assertIn("window.localStorage.setItem(THEME_KEY, theme)", js)
+        self.assertIn("(prefers-color-scheme: dark)", js)
+        self.assertIn('btn.id === "theme"', js)
+
+    def test_model_pages_are_lab_spec_sheet_reports_with_json_ld(self):
         for slug in SEED_SLUGS:
             rel = "models/%s.html" % slug
             page = self.read(rel)
@@ -1335,28 +1488,51 @@ class SiteBuildTests(NoNetworkTestCase):
             self.assertIn("TechArticle", types, slug)
             self.assertIn("../index.html", page)
             self.assertIn("../style.css", page)
-            self.assertNotIn("app.js", page)
-            record = json.loads((DATA_DIR / (slug + ".json")).read_text(encoding="utf-8"))
+            self.assertIn("src=\"../app.js\"", page)
+            record = self.records[slug]
+            if any(c.get("raw_content_preview") for c in record["cases"]):
+                self.assertIn('class="diff"', page, slug)
+                self.assertIn('<span class="dk">Needs</span>', page, slug)
+                self.assertIn('<span class="dk">Got</span>', page, slug)
+            else:
+                self.assertIn("No raw output here. Raw text is kept only when a probe fails.", page, slug)
+            self.assertIn("not the base model in general", page, slug)
+            self.assertIn("Case-by-case results", page, slug)
+            self.assertIn('<table class="tbl met-t">', page, slug)
+            self.assertIn('<table class="tbl case-t">', page, slug)
+            self.assertIn('class="spec"', page, slug)
             self.assertIn(record["model_id"], text)
             self.assertIn(record["diagnosis"], text)
+            self.assertIn(record["source_note"], text)
             self.assertIn(record["display_name"], "".join(checker.titles) + text)
             for case in record["cases"]:
                 self.assertIn(case["case_id"], text, slug)
             for value in record["metrics"].values():
                 self.assertTrue(any(r in text for r in renderings(value)), "%s metric %s" % (slug, value))
             self.assertTrue(any(r in text for r in renderings(record["ram_gib"])), "%s ram %s" % (slug, record["ram_gib"]))
+            self.assertIn("tool_choice=\"required\"", text, slug)
+
+    def test_obliteratus_report_shows_needs_and_got_evidence(self):
+        page = self.read("models/%s.html" % SEED_SLUGS[1])
+        self.assertIn(html.escape(LEAK), page)
+        self.assertIn('<span class="gap">to= missing</span>', page)
+        self.assertIn("<b>Parsed.</b> The forced fallback passed", page)
+        self.assertIn("0 of 3 passed.</b> <code>tool_calls</code> was null", page)
+        self.assertIn("a described pattern and not a captured output", page)
+        self.assertIn("Hand-run record. Only these 3 probes were run, not the full 12-case harness.", page)
 
     def test_llms_txt_summarizes_every_model_with_exact_numbers(self):
         text = self.read("llms.txt")
         self.assertTrue(text.startswith("# Local Tool Bench"))
         self.assertIn(SITE_URL + "/models/", text)
         for slug in SEED_SLUGS:
-            record = json.loads((DATA_DIR / (slug + ".json")).read_text(encoding="utf-8"))
+            record = self.records[slug]
             self.assertIn("[%s](%s/models/%s.html)" % (record["display_name"], SITE_URL, slug), text)
             self.assertIn("%d/%d" % (record["passed_cases"], record["total_cases"]), text)
             for value in record["metrics"].values():
                 self.assertTrue(any(r in text for r in renderings(value)), "%s %s" % (slug, value))
             self.assertIn(record["verdict"], text)
+        self.assertIn("not a like-for-like ranking", text)
 
     def test_sitemap_and_robots_are_valid_and_use_site_url(self):
         tree = ElementTree.fromstring(self.read("sitemap.xml"))
@@ -1376,41 +1552,84 @@ class SiteBuildTests(NoNetworkTestCase):
         self.assertNotRegex(css, r"@import|url\(\s*['\"]?https?://")
         self.assertNotIn("http://", js)
         self.assertNotIn("https://", js)
-        html = self.read("index.html")
-        # No external resources may be loaded; absolute canonical / og URLs are metadata, not loads.
-        self.assertNotRegex(html, r'<script[^>]+src="https?://')
-        self.assertNotRegex(html, r'<link[^>]+rel="(?:stylesheet|preload|modulepreload|icon)"[^>]+href="https?://')
-        self.assertNotRegex(html, r'<link[^>]+href="https?://[^"]+"[^>]+rel="(?:stylesheet|preload|modulepreload|icon)"')
-        self.assertNotIn("@import", html)
-        self.assertIn('href="style.css"', html)
-        self.assertIn('src="app.js"', html)
+        self.assertNotIn("@import", css)
+        for rel in ("index.html", "models/%s.html" % SEED_SLUGS[0]):
+            html_text = self.read(rel)
+            # No external resources may be loaded; absolute canonical / og URLs are metadata, not loads.
+            self.assertNotRegex(html_text, r'<script[^>]+src="https?://')
+            self.assertNotRegex(html_text, r'<link[^>]+rel="(?:stylesheet|preload|modulepreload|icon)"[^>]+href="https?://')
+            self.assertNotRegex(html_text, r'<link[^>]+href="https?://[^"]+"[^>]+rel="(?:stylesheet|preload|modulepreload|icon)"')
+            self.assertNotIn("@import", html_text)
+            self.assertRegex(html_text, r'<link rel="stylesheet" href="(?:\.\./)?style\.css">')
 
     def test_ram_fit_rule_matches_the_seed_records(self):
         for slug in SEED_SLUGS:
-            record = json.loads((DATA_DIR / (slug + ".json")).read_text(encoding="utf-8"))
+            record = self.records[slug]
             self.assertGreater(record["ram_gib"], 24 * 0.78)
             self.assertLessEqual(record["ram_gib"], 32 * 0.78)
+
+    def test_figures_are_formatted_consistently(self):
+        """tok/s with one decimal, RAM with its recorded 1 or 2 decimals, tabular figures."""
+        self.assertEqual(build_site.display(87.0, "coding_tok_s"), "87.0")
+        self.assertEqual(build_site.display(3340.0, "cold_prefill_tok_s"), "3340.0")
+        self.assertEqual(build_site.display(118.6, "coding_tok_s"), "118.6")
+        self.assertEqual(build_site.display(8.04, "ttft_s"), "8.04")
+        self.assertEqual(build_site.display(21.92), "21.92")
+        self.assertEqual(build_site.display(22.1), "22.1")
+        self.assertEqual(build_site.display(20742), "20742")
+        self.assertEqual(build_site.display("0/2"), "0/2")
+        self.assertEqual(build_site.display(None), "n/a")
+        self.assertEqual(build_site.headline(87.0), "87")
+        self.assertEqual(build_site.headline(86.2), "86.2")
+        index = self.read("index.html")
+        self.assertIn('<span class="n">87.0</span>', index)
+        self.assertIn('<span class="n">21.92</span> <small>GiB</small>', index)
+        self.assertIn("font-variant-numeric: lining-nums tabular-nums;", self.read("style.css"))
+
+    def test_long_identifiers_break_at_their_seams_but_keep_their_text(self):
+        """<wbr> after long underscore runs and separators; short runs (Q4_K_M) and =true stay whole."""
+        self.assertEqual(build_site.brk("dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp"), "dsif2012/<wbr>Qwen4-35B-A3B-Uncensored-oQ4e-mtp")
+        self.assertEqual(build_site.brk("qwen4_ple_ssd_offload=true"), "qwen4_<wbr>ple_<wbr>ssd_<wbr>offload=true")
+        self.assertEqual(build_site.brk("flag=longvalue"), "flag=<wbr>longvalue")
+        self.assertEqual(build_site.brk("AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:Q4_K_M@8ef2a4b6"),
+                         "AtomicChat/<wbr>Muse-Glimmer-1.5-30B-Uncensored-GGUF:<wbr>Q4_K_M<wbr>@8ef2a4b6")
+        self.assertEqual(build_site.brk("a<b&c"), "a&lt;b&amp;c")
+        page = self.read("models/%s.html" % SEED_SLUGS[0])
+        self.assertIn("<code>forced_vs_auto_<wbr>canary</code>", page)
+        self.assertIn("<code>multi_<wbr>turn_<wbr>roundtrip</code>", page)
+        _, checker = check_html(self.out / "models" / (SEED_SLUGS[0] + ".html"))
+        text = "".join(checker.text)
+        self.assertIn("forced_vs_auto_canary", text)
+        self.assertIn("dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp", "".join(check_html(self.out / "models" / (SEED_SLUGS[2] + ".html"))[1].text))
+        index = self.read("index.html")
+        self.assertIn("<code>ambiguous_<wbr>tool_<wbr>pick</code>", index)
+
+    def test_raw_output_tokens_are_wrapped_and_the_missing_header_is_annotated(self):
+        out = build_site.tokens(LEAK)
+        self.assertIn('<span class="tk sp">&lt;|start|&gt;</span>', out)
+        self.assertIn('<span class="tk">assistant</span>', out)
+        self.assertIn('<span class="gap">to= missing</span>', out)
+        self.assertIn('<span class="tk sp">&lt;atem:function_calls&gt;</span>', out)
+        self.assertNotIn("<atem:", out)
+        self.assertNotIn(LEAK, out)
 
     def test_generated_css_has_the_mobile_overflow_guards(self):
         assert_mobile_overflow_guards(self, self.read("style.css"))
 
+    def test_generated_css_has_the_critic_fixes(self):
+        assert_variant_c_fixes(self, self.read("style.css"))
+
     def test_committed_site_css_is_what_the_generator_emits(self):
-        """The committed site/style.css must be the rebuilt output, never a hand-edited copy of it."""
+        """The committed site/ must be the rebuilt output, never a hand-edited copy of it."""
         committed = (REPO_ROOT / "site" / "style.css").read_text(encoding="utf-8")
         self.assertEqual(committed, build_site.STYLE_CSS)
         self.assertEqual(committed, self.read("style.css"))
         assert_mobile_overflow_guards(self, committed)
+        assert_variant_c_fixes(self, committed)
         self.assertEqual((REPO_ROOT / "site" / "app.js").read_text(encoding="utf-8"), build_site.APP_JS)
-
-    def test_long_case_ids_get_break_opportunities_but_keep_their_text(self):
-        """Case ids are rendered with <wbr> after each underscore so a long id wraps at its seams."""
-        page = self.read("models/%s.html" % SEED_SLUGS[0])
-        self.assertIn("<code>forced_<wbr>vs_<wbr>auto_<wbr>canary</code>", page)
-        self.assertIn("<code>multi_<wbr>turn_<wbr>roundtrip</code>", page)
-        _, checker = check_html(self.out / "models" / (SEED_SLUGS[0] + ".html"))
-        self.assertIn("forced_vs_auto_canary", "".join(checker.text))
-        index = self.read("index.html")
-        self.assertIn("<code>ambiguous_<wbr>tool_<wbr>pick</code>", index)
+        for rel in sorted(EXPECTED_SITE_FILES):
+            self.assertEqual((REPO_ROOT / "site" / rel).read_text(encoding="utf-8"),
+                             self.read(rel).replace(SITE_URL, build_site.DEFAULT_SITE_URL), "%s is stale: rebuild site/" % rel)
 
 
 class SiteValidationTests(NoNetworkTestCase):
@@ -1447,6 +1666,51 @@ class SiteValidationTests(NoNetworkTestCase):
         self.write("bad.json", bad)
         with self.assertRaises(build_site.SchemaError):
             build_site.build(str(self.data), str(self.out))
+
+    def test_single_platform_hides_the_platform_filter_and_promises_nothing(self):
+        """BLOCKER 3: with only Apple Silicon records there is no CUDA pill and no placeholder band."""
+        for src in DATA_DIR.glob("*.json"):
+            (self.data / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        build_site.build(str(self.data), str(self.out))
+        index = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("coming soon", index.lower())
+        self.assertNotIn('data-seg="platform"', index)
+        self.assertNotIn("rig soon", index)
+        self.assertIn("Initial investigation: 3 configurations tested on 1 machine.", index)
+
+    def test_cuda_pill_appears_by_itself_once_a_cuda_record_exists(self):
+        cuda = json.loads(json.dumps(self.source))
+        cuda.update({"slug": "cuda-record", "platform": "cuda", "hardware": "NVIDIA RTX 5070 Ti 16GB",
+                     "display_name": "Muse Glimmer 1.5 30B (CUDA test)"})
+        self.write("cuda.json", cuda)
+        for src in DATA_DIR.glob("*.json"):
+            (self.data / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        build_site.build(str(self.data), str(self.out))
+        index = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("coming soon", index.lower())
+        group = re.search(r'<div class="seg" role="group" aria-labelledby="l-platform" data-seg="platform">(.*?)</div>', index).group(1)
+        pills = re.findall(r'data-v="([^"]+)"[^>]*>([^<]*)', group)
+        self.assertEqual(pills, [("all", "All"), ("apple-silicon", "Apple Silicon"), ("cuda", "CUDA")])
+        self.assertNotIn("ROCm", index)  # nothing is promised for a platform without records
+        self.assertIn("Initial investigation: 4 configurations tested on 2 machines.", index)
+        machines = re.search(r"<li>All records so far come from these machines: (.*?)\. No other hardware has been measured\.</li>", index).group(1)
+        self.assertEqual(sorted(machines.split("; ")), sorted(["Apple M5 Pro 64GB (307 GB/s)", "NVIDIA RTX 5070 Ti 16GB"]))
+        self.assertEqual(index.count('class="rig"'), 2)
+        self.assertEqual(len(re.findall(r'<article class="rec"', index)), 4)
+
+    def test_empty_data_directory_still_builds_a_valid_site(self):
+        build_site.build(str(self.data), str(self.out))
+        index = (self.out / "index.html").read_text(encoding="utf-8")
+        raw, checker = check_html(self.out / "index.html")
+        self.assertEqual(checker.errors, [])
+        self.assertEqual(checker.stack, [])
+        self.assertIn("No records yet", index)
+        self.assertIn('class="none">No records to plot', index)
+        self.assertNotIn('class="lbl', index)
+        self.assertNotIn("&#8800;", index)
+        self.assertIn("No records yet.", (self.out / "llms.txt").read_text(encoding="utf-8"))
+        locs = [loc.text for loc in ElementTree.fromstring((self.out / "sitemap.xml").read_text(encoding="utf-8"))]
+        self.assertEqual(len(locs), 1)
 
     def test_cli_main_honours_flags_and_reports_files(self):
         with contextlib.redirect_stdout(self.stdout), contextlib.redirect_stderr(self.stderr):
@@ -1507,7 +1771,7 @@ class SiteBuildWithHarnessRecordTests(_ProbeTestBase):
         self.assertEqual(combined["model_count"], 4)
         index = (out / "index.html").read_text(encoding="utf-8")
         self.assertIn("12/12", index)
-        rows = list(dict.fromkeys(re.findall(r'data-slug="([^"]+)"', index)))
+        rows = re.findall(r'<article class="rec" id="[^"]+" data-rec="([^"]+)"', index)
         # PASS first: the 12-22 AtomicChat record (newest), then the 12-20 records by hmean desc (the
         # harness record has no hmean so it sorts after qwen), then the FAIL record.
         self.assertEqual(rows, EXPECTED_SORTED_SLUGS[:2] + [harness_slug, SEED_SLUGS[1]])

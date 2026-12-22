@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
-"""Static site generator for local-tool-bench.
+"""Static site generator for local-tool-bench (Variant C: Lab Spec Sheet).
 
 Reads validated result records (``data/results/*.json``) and writes a
-self-contained static site into the output directory:
+self-contained static site into the output directory.  Every page is rendered
+in full at build time, so crawlers, AI engines and no-JS browsers read 100% of
+the content straight from the HTML; ``app.js`` only adds interactivity.
 
-* ``index.html``           editorial light-mode leaderboard (filters, RAM fit,
-                           failure diagnostic callout, methodology)
-* ``models/<slug>.html``   one report page per record (JSON-LD Dataset +
-                           TechArticle)
+* ``index.html``           hero with the headline finding, the coding-speed
+                           against probes-passed scatter plot, filterable rig
+                           rows with expandable probe / diagnosis / throughput
+                           panels, and the methodology
+* ``models/<slug>.html``   one Lab Spec Sheet report per record (JSON-LD
+                           Dataset + TechArticle)
 * ``data.json``            all records, verbatim, in display order
 * ``llms.txt``             plain-text summary for AI search engines
 * ``robots.txt`` / ``sitemap.xml``
-* ``style.css`` / ``app.js`` (vanilla, no dependencies, no CDN)
+* ``style.css`` / ``app.js`` (vanilla, no dependencies, no CDN, light + dark)
 
 Every figure on the site comes from the records; missing values render as
-``n/a``.  Standard library only; runs on Python 3.9 and later.
+``n/a``.  Verdicts are presented as results for one tested configuration
+(model build, quant and engine) under ``tool_choice="auto"``, never as a
+verdict on a base model or as a calibrated ranking.  Standard library only;
+runs on Python 3.9 and later.
 
 CLI::
 
@@ -44,8 +51,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 SCHEMA_VERSION = "1.0"
 SITE_TITLE = "Local Tool Bench"
 ORG_NAME = "Local Tool Bench"
-DEFAULT_SITE_URL = "https://local-tool-bench.example"
-TAGLINE = 'Real-hardware tool_choice="auto" compatibility for local LLMs: not just tok/s.'
+DEFAULT_SITE_URL = "https://local-tool-bench.pages.dev"
+THEME_KEY = "ltb-theme"
 
 VERDICT_RANK = {"PASS": 0, "PARTIAL": 1, "FAIL": 2}
 VARIANT_TYPES = ("linear-ablation", "lora-abliterated", "stock-uncensored", "stock")
@@ -75,6 +82,9 @@ SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 NULL_CALLS_RE = re.compile(r"tool_calls\s*[=:]\s*(?:none|null|empty|\[\])|no tool_calls", re.I)
 EM_DASH = "\u2014"
+_ALNUM_LEAD = re.compile(r"[A-Za-z0-9]+")
+_ALNUM_TAIL = re.compile(r"[A-Za-z0-9]+$")
+_TOKEN_RE = re.compile(r"<\|[^|]*\|>|<[^>]*>|[^<]+")
 
 PLATFORM_LABELS = {"apple-silicon": "Apple Silicon", "cuda": "CUDA", "rocm": "ROCm"}
 VARIANT_LABELS = {
@@ -98,6 +108,22 @@ METRIC_LABELS = {
     "dflash2_zh_tok_s": "Chinese tok/s (DFlash2)",
     "uncensored_refusals": "Uncensored refusals",
 }
+# On-screen metric order: (key, label, unit).  Keys missing from a record are skipped.
+METRIC_ORDER = (
+    ("coding_tok_s", "Coding", "tok/s"),
+    ("zh_tok_s", "Chinese", "tok/s"),
+    ("en_tok_s", "English", "tok/s"),
+    ("long_decode_tok_s", "Long decode", "tok/s"),
+    ("hmean_tok_s", "Harmonic mean", "tok/s"),
+    ("cold_prefill_tok_s", "Cold prefill", "tok/s"),
+    ("ttft_s", "Time to first token", "s"),
+    ("low_coding_tok_s", "Coding, low effort", "tok/s"),
+    ("low_zh_tok_s", "Chinese, low effort", "tok/s"),
+    ("dflash2_coding_tok_s", "Coding, DFlash2 draft", "tok/s"),
+    ("dflash2_zh_tok_s", "Chinese, DFlash2 draft", "tok/s"),
+    ("long_doc_tokens", "Long document", "tokens"),
+)
+TOK_S_SUFFIX = "_tok_s"
 
 # The 12 harness cases (number, case_id, category, what it catches).
 PROBE_CASES = (
@@ -139,6 +165,21 @@ PROBE_CLI = "\n".join([
     "  --key-env LOCAL_MODEL_KEY \\",
     "  --out data/results/<slug>.json",
 ])
+
+# Scatter plot geometry.  Vertical: 12.5% headroom above "all pass" and below
+# "none pass", matching the 12.5% grid pitch.  Horizontal: a "nice" ceiling of
+# the fastest coding tok/s, with a little more headroom on narrow screens so a
+# label can sit to the right of the story line without crossing it.
+PLOT_HEADROOM = 1.18
+PLOT_HEADROOM_NARROW = 1.30
+PLOT_GRID_TOKENS = 10  # one vertical grid line every 10 tok/s
+PLOT_LABEL_MAX = 8  # labels are drawn while at most this many records are plotted
+PLOT_MAX_PIPS = 24
+SCOPE_TEXT = "This configuration only, not the base model"
+
+ICON_OK = '<svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4"/></svg>'
+ICON_NO = '<svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>'
+CHEV = '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>'
 
 
 class SchemaError(ValueError):
@@ -361,24 +402,78 @@ def fmt(value: Any, na: str = "n/a") -> str:
     return clean_text(value)
 
 
-def num_html(value: Any) -> str:
-    if value is None or (isinstance(value, float) and not math.isfinite(value)):
-        return '<span class="na">n/a</span>'
-    return '<span class="num">' + esc(fmt(value)) + "</span>"
+def display(value: Any, key: Optional[str] = None, na: str = "n/a") -> str:
+    """On-screen form of a figure: ``*_tok_s`` with one decimal, everything else
+    exactly as recorded (RAM keeps its recorded 1 or 2 decimals)."""
+    if value is None:
+        return na
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if _is_number(value):
+        if not math.isfinite(value):
+            return na
+        if key and key.endswith(TOK_S_SUFFIX):
+            return "%.1f" % value
+        return fmt(value)
+    return clean_text(value)
 
 
-def soft(value: Any) -> str:
-    """Escape a value and add <wbr> break opportunities after _ + / so long
-    identifiers wrap at natural seams (text content is unchanged)."""
-    out = esc(value)
-    for seam in ("_", "+", "/"):
-        out = out.replace(seam, seam + "<wbr>")
-    return out
+def n_html(value: Any, key: Optional[str] = None, unit: str = "") -> str:
+    """Tabular, right-aligned figure with its unit; ``n/a`` when missing."""
+    if value is None or (_is_number(value) and not math.isfinite(value)):
+        return '<span class="n mut">n/a</span>'
+    out = '<span class="n">' + esc(display(value, key)) + "</span>"
+    return out + (" <small>%s</small>" % esc(unit) if unit else "")
 
 
-def badge(verdict: str, extra: str = "") -> str:
-    cls = {"PASS": "badge-pass", "PARTIAL": "badge-partial", "FAIL": "badge-fail"}[verdict]
-    return '<span class="badge %s%s">%s</span>' % (cls, extra, esc(verdict))
+def headline(value: Any) -> str:
+    """Whole-number speeds drop their trailing ``.0`` (87.0 tok/s reads as 87)."""
+    if _is_number(value) and float(value).is_integer():
+        return "%d" % int(value)
+    return display(value)
+
+
+def _g(value: float) -> str:
+    """Compact number for inline CSS custom properties (86.2, 87, 118.6)."""
+    return "%g" % value
+
+
+def brk(value: Any) -> str:
+    """Escape a value and add <wbr> break opportunities at its separators so a
+    long identifier wraps at its seams (the text content is unchanged).  Short
+    runs such as ``Q4_K_M`` stay whole, and a short tail after ``=`` (``=true``)
+    never starts a line of its own."""
+    text = clean_text(value)
+    out: List[str] = []
+    for index, ch in enumerate(text):
+        if ch == "@" and index:
+            out.append("<wbr>@")
+        elif ch in "/:":
+            out.append(ch + "<wbr>")
+        elif ch == "=":
+            tail = _ALNUM_LEAD.match(text, index + 1)
+            out.append("=<wbr>" if tail and len(tail.group(0)) > 4 else "=")
+        elif ch == "_":
+            before = _ALNUM_TAIL.search(text, 0, index)
+            after = _ALNUM_LEAD.match(text, index + 1)
+            seams = bool(before) and len(before.group(0)) > 2 and bool(after) and len(after.group(0)) > 2
+            out.append("_<wbr>" if seams else "_")
+        else:
+            out.append(esc(ch))
+    return "".join(out)
+
+
+def tokens(raw: str) -> str:
+    """Raw model output as one unbreakable span per token, with the missing
+    ``to=`` routing header annotated where a working build would emit it."""
+    parts = _TOKEN_RE.findall(raw) or [raw]
+    out: List[str] = []
+    for index, part in enumerate(parts):
+        cls = "tk" + (" sp" if part.startswith("<") else "") + (" long" if len(part) > 24 else "")
+        out.append('<span class="%s">%s</span>' % (cls, esc(part)))
+        if part == "assistant" and index + 1 < len(parts) and parts[index + 1] == "<|message|>":
+            out.append('<wbr><span class="gap">to= missing</span>')
+    return "<wbr>".join(out)
 
 
 def platform_label(code: str) -> str:
@@ -403,11 +498,17 @@ def metric_unit(key: str) -> str:
     return ""
 
 
-def td(label: str, inner: str, cls: str = "") -> str:
-    """Table cell that carries its label for the stacked-card layout."""
-    class_attr = ' class="%s"' % cls if cls else ""
-    return ('<td%s data-label="%s"><span class="v">%s</span></td>'
-            % (class_attr, esc(label), inner))
+def metric_rows(rec: Dict[str, Any]) -> List[Tuple[str, str, str]]:
+    """(key, label, unit) for every recorded metric, important ones first."""
+    metrics = rec["metrics"]
+    rows = [(key, label, unit) for key, label, unit in METRIC_ORDER if key in metrics]
+    known = {key for key, _label, _unit in METRIC_ORDER}
+    for key in metrics:
+        if key in known:
+            continue
+        label = re.sub(r"_(tok_s|tokens|s)$", "", key).replace("_", " ")
+        rows.append((key, label[:1].upper() + label[1:], metric_unit(key).strip()))
+    return rows
 
 
 def jsonld(node: Dict[str, Any]) -> str:
@@ -432,109 +533,61 @@ def resolve_site_url(site_url: Optional[str]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Shared page chrome
+# Derived facts (everything the hero and the plot claim comes from the records)
 # ---------------------------------------------------------------------------
 
-def _head(page_title: str, description: str, canonical: str, css_href: str,
-          og_type: str, extra_head: str = "") -> str:
-    return "\n".join([
-        '<meta charset="utf-8">',
-        '<meta name="viewport" content="width=device-width, initial-scale=1">',
-        "<title>" + esc(page_title) + "</title>",
-        '<meta name="description" content="' + esc(description) + '">',
-        '<meta name="color-scheme" content="light">',
-        '<meta name="theme-color" content="#faf9f6">',
-        '<link rel="icon" href="data:,">',
-        '<link rel="canonical" href="' + esc(canonical) + '">',
-        '<meta property="og:type" content="' + og_type + '">',
-        '<meta property="og:title" content="' + esc(page_title) + '">',
-        '<meta property="og:description" content="' + esc(description) + '">',
-        '<meta property="og:url" content="' + esc(canonical) + '">',
-        '<link rel="stylesheet" href="' + esc(css_href) + '">',
-        extra_head,
-    ])
+def _coding(rec: Dict[str, Any]) -> Optional[float]:
+    """Recorded coding tok/s, or None when it is missing, non-numeric or zero."""
+    value = rec.get("metrics", {}).get("coding_tok_s")
+    return float(value) if _is_finite_number(value) and value > 0 else None
 
 
-def _header(root: str) -> str:
-    index = root + "index.html"
-    return (
-        '<header class="site-header">\n<div class="wrap header-inner">\n'
-        '<a class="wordmark" href="' + index + '">' + SITE_TITLE + "</a>\n"
-        '<nav class="site-nav" aria-label="Site">\n'
-        '<a href="' + index + '#leaderboard">Leaderboard</a>\n'
-        '<a href="' + index + '#methodology">Methodology</a>\n'
-        '<a href="' + root + 'data.json">Data</a>\n'
-        '<a href="' + root + 'llms.txt">llms.txt</a>\n'
-        "</nav>\n</div>\n</header>"
-    )
+def _base_name(display_name: str) -> str:
+    """Display name without its trailing parenthetical, e.g.
+    ``Muse Glimmer 1.5 30B (AtomicChat Dec 19)`` -> ``Muse Glimmer 1.5 30B``."""
+    head = display_name.split(" (", 1)[0].strip()
+    return head or display_name
 
 
-def _footer(root: str, data_as_of: str) -> str:
-    when = ("<time datetime=\"%s\">%s</time>" % (esc(data_as_of), esc(data_as_of))
-            if DATE_RE.match(data_as_of) else esc(data_as_of))
-    return (
-        '<footer class="site-footer">\n<div class="wrap footer-inner">\n'
-        '<p class="footer-links">'
-        '<a href="' + root + 'data.json">data.json</a>'
-        '<a href="' + root + 'llms.txt">llms.txt</a>'
-        '<a href="' + root + 'robots.txt">robots.txt</a>'
-        '<a href="' + root + 'sitemap.xml">sitemap.xml</a>'
-        "</p>\n"
-        "<p>Data as of " + when + ". Static site. No CDN, no tracking, no build step.</p>\n"
-        "</div>\n</footer>"
-    )
-
-
-def _eyebrow(text: str) -> str:
-    return '<p class="eyebrow">' + text + "</p>"
-
-
-def _case_note(case: Dict[str, Any]) -> str:
-    """note (if any) followed by the reason when it is not a plain \"ok\"."""
+def short_name(rec: Dict[str, Any]) -> str:
+    """Short label for the plot: the publisher part of the model id when it reads
+    as a name (AtomicChat, OBLITERATUS), else the leading tokens of the model
+    file name (dsif2012/Qwen4-35B-A3B-... -> Qwen4-35B-A3B)."""
+    org, _sep, rest = rec["model_id"].partition("/")
+    if not rest:
+        return org or rec["display_name"]
+    if any(ch.isupper() for ch in org):
+        return org
     parts: List[str] = []
-    if case.get("note"):
-        parts.append(esc(case["note"]))
-    reason = case.get("reason")
-    if isinstance(reason, str) and reason and reason != "ok":
-        parts.append(esc(reason))
-    return " ".join(parts)
+    for part in rest.split("-"):
+        if any(ch.isdigit() for ch in part) or (len(part) <= 4 and part.isalnum()):
+            parts.append(part)
+        else:
+            break
+    return "-".join(parts) or org or rec["display_name"]
 
 
-def _case_extras(case: Dict[str, Any]) -> List[str]:
-    known = set(CASE_KEYS) | set(CASE_OPTIONAL_INTS) | {"raw_content_preview", "note"}
-    return ["%s=%s" % (key, fmt(value)) for key, value in case.items() if key not in known]
-
-
-# ---------------------------------------------------------------------------
-# Index page
-# ---------------------------------------------------------------------------
-
-def _stats_strip(counts: Dict[str, int], n: int, total_probes: int) -> str:
-    items = [
-        ("Models tested", str(n)),
-        (badge("PASS"), str(counts["PASS"])),
-        (badge("PARTIAL"), str(counts["PARTIAL"])),
-        (badge("FAIL"), str(counts["FAIL"])),
-        ("Verified probes", str(total_probes)),
-    ]
-    out = ['<dl class="stats">']
-    for label, value in items:
-        dt = label if label.startswith("<span") else esc(label)
-        out.append('<div class="stat"><dt>' + dt + '</dt><dd class="num">' + esc(value) + "</dd></div>")
-    out.append("</dl>")
-    return "\n".join(out)
-
-
-def pick_failure_callout(records: Sequence[Dict[str, Any]]
-                         ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
-    """First sorted FAIL record that has a case with a raw content preview."""
-    for rec in records:
-        if rec.get("verdict") != "FAIL":
+def pick_story(records: Sequence[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """The headline pair: a PASS and a FAIL record of the same base model,
+    measured on the same machine, engine and quant, so that only the build
+    differs.  The pair with the closest coding speed wins.  Returns
+    ``(pass_record, fail_record)`` or ``(None, None)``."""
+    best = None
+    for good in records:
+        if good["verdict"] != "PASS" or _coding(good) is None:
             continue
-        for case in rec.get("cases", []):
-            if case.get("raw_content_preview"):
-                return rec, case
-    return None, None
+        for bad in records:
+            if bad["verdict"] != "FAIL" or _coding(bad) is None:
+                continue
+            if _base_name(good["display_name"]) != _base_name(bad["display_name"]):
+                continue
+            if any(good[key] != bad[key] for key in ("hardware", "engine", "quant")):
+                continue
+            gap = abs(math.log(_coding(good) / _coding(bad)))
+            key = (gap, good["slug"], bad["slug"])
+            if best is None or key < best[0]:
+                best = (key, good, bad)
+    return (best[1], best[2]) if best else (None, None)
 
 
 def _mentions_null_calls(rec: Dict[str, Any]) -> bool:
@@ -544,299 +597,693 @@ def _mentions_null_calls(rec: Dict[str, Any]) -> bool:
     return False
 
 
-def _callout(rec: Dict[str, Any], case: Dict[str, Any]) -> str:
-    probes = "%s/%s probes" % (fmt(rec["passed_cases"]), fmt(rec["total_cases"]))
-    auto_note = ("tool_calls null, " + probes) if _mentions_null_calls(rec) else probes
-    fallback = rec.get("forced_fallback_passed")
-    if fallback is True:
-        fb_badge, fb_text = badge("PASS"), "forced fallback passed"
-    elif fallback is False:
-        fb_badge, fb_text = badge("FAIL"), "forced fallback also failed"
+def _rigs(records: Sequence[Dict[str, Any]]) -> List[str]:
+    """Hardware strings in display order (no duplicates)."""
+    rigs: List[str] = []
+    for rec in records:
+        if rec["hardware"] and rec["hardware"] not in rigs:
+            rigs.append(rec["hardware"])
+    return rigs
+
+
+def _mode_counts(records: Sequence[Dict[str, Any]]) -> Dict[str, int]:
+    counts: Dict[str, int] = {mode: 0 for mode in MEASUREMENT_MODES}
+    for rec in records:
+        mode = rec.get("measurement_mode") or "n/a"
+        counts[mode] = counts.get(mode, 0) + 1
+    return counts
+
+
+def _mode_text(rec: Dict[str, Any]) -> str:
+    if rec.get("measurement_mode") == "12case-harness":
+        return "12-case harness"
+    return "%s run by hand" % fmt(rec["total_cases"])
+
+
+def _probes_text(records: Sequence[Dict[str, Any]]) -> str:
+    harness = sum(1 for rec in records if rec.get("measurement_mode") == "12case-harness")
+    hand = len(records) - harness
+    parts = []
+    if harness:
+        parts.append("%d by 12-case harness" % harness)
+    if hand:
+        parts.append("%d run by hand" % hand)
+    return ", ".join(parts) or "none"
+
+
+def scope_note(records: Sequence[Dict[str, Any]]) -> str:
+    """One honest sentence about how much has been measured."""
+    if not records:
+        return "No records yet."
+    rigs = _rigs(records)
+    return "Initial investigation: %d configuration%s tested on %d machine%s." % (
+        len(records), "" if len(records) == 1 else "s", len(rigs), "" if len(rigs) == 1 else "s")
+
+
+def tagline(records: Sequence[Dict[str, Any]]) -> str:
+    platforms = sorted({rec["platform"] for rec in records})
+    where = ""
+    if len(platforms) == 1:
+        where = platform_label(platforms[0]) + " "
+    return '%sresults for local LLM configurations (model build, quant and engine) under tool_choice="auto": not just tok/s.' % where
+
+
+def hero_copy(good: Dict[str, Any], bad: Dict[str, Any]) -> str:
+    same = ["Same base model"]
+    if good["engine"] == bad["engine"]:
+        same.append("same %s engine" % esc(bad["engine"]))
+    same.append("same Mac" if bad["platform"] == "apple-silicon" else "same machine")
+    first = ", ".join(same) + "."
+    if bad["passed_cases"] == 0 and _mentions_null_calls(bad):
+        second = ('Under <code>tool_choice="auto"</code>, one build passed %s/%s probes while the other '
+                  "returned zero tool calls (%s/%s observed)." % (
+                      fmt(good["passed_cases"]), fmt(good["total_cases"]),
+                      fmt(bad["passed_cases"]), fmt(bad["total_cases"])))
     else:
-        fb_badge, fb_text = '<span class="na">n/a</span>', "no forced run recorded"
-    detail_url = "models/" + rec["slug"] + ".html"
+        second = ('Under <code>tool_choice="auto"</code>, one build passed %s/%s probes while the other '
+                  "passed %s/%s." % (fmt(good["passed_cases"]), fmt(good["total_cases"]),
+                                     fmt(bad["passed_cases"]), fmt(bad["total_cases"])))
+    return first + " " + second
+
+
+def held_rows(good: Dict[str, Any], bad: Dict[str, Any]) -> List[Tuple[str, str]]:
+    if good.get("measurement_mode") == bad.get("measurement_mode"):
+        probes = "%s for both builds" % _mode_text(good)
+    else:
+        probes = "%s, and %s" % (_mode_text(good), _mode_text(bad))
+    return [
+        ("Model", _base_name(good["display_name"])),
+        ("Machine", bad["hardware"]),
+        ("Engine", bad["engine"]),
+        ("Quant", bad["quant"]),
+        ("Probes", probes),
+        ("Scope", SCOPE_TEXT),
+    ]
+
+
+def same_text(good: Dict[str, Any], bad: Dict[str, Any]) -> str:
+    parts = ["Same base model"]
+    if good["engine"] == bad["engine"]:
+        parts.append("engine")
+    if good["quant"] == bad["quant"]:
+        parts.append("quant")
+    parts.append("Mac" if bad["platform"] == "apple-silicon" else "machine")
+    if len(parts) > 2:
+        return "%s, %s and %s" % (parts[0], ", ".join(parts[1:-1]), parts[-1])
+    return "%s and %s" % (parts[0], parts[1])
+
+
+# ---------------------------------------------------------------------------
+# Scatter plot
+# ---------------------------------------------------------------------------
+
+def _nice_ceiling(value: float) -> int:
+    for limit, step in ((200, 20), (1000, 50), (5000, 200)):
+        if value <= limit:
+            break
+    else:
+        step = 500
+    return max(step, int(math.ceil(value / step)) * step)
+
+
+def plot_ticks(xmax: int) -> List[int]:
+    for step in (5, 10, 20, 25, 40, 50, 100, 200, 250, 500, 1000):
+        if 3 <= xmax // step <= 4:
+            return list(range(step, xmax, step))
+    return list(range(max(1, xmax // 4), xmax, max(1, xmax // 4)))
+
+
+def plot_model(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Everything the plot needs: plotted records, the x domain for wide and
+    narrow screens, tick marks, the story line and on which side of its point
+    each label sits."""
+    plotted = [rec for rec in records if _coding(rec) is not None]
+    top = max((_coding(rec) for rec in plotted), default=0.0)
+    xmax = _nice_ceiling(top * PLOT_HEADROOM)
+    xmax_narrow = _nice_ceiling(top * PLOT_HEADROOM_NARROW)
+    good, bad = pick_story(records)
+    line = _coding(bad) if good and bad else None
+    side: Dict[str, str] = {}
+    for rec in plotted:
+        x = _coding(rec)
+        right_of_line = line is not None and x >= line + 0.06 * xmax
+        near_left_edge = line is None and x < 0.28 * xmax
+        side[rec["slug"]] = "be" if (right_of_line or near_left_edge) else "le"
+    return {
+        "plotted": plotted,
+        "xmax": xmax,
+        "xmax_narrow": xmax_narrow,
+        "ticks": plot_ticks(xmax),
+        "good": good,
+        "bad": bad,
+        "line": line,
+        "labels": len(plotted) <= PLOT_LABEL_MAX,
+        "side": side,
+    }
+
+
+def _plot_y(rec: Dict[str, Any]) -> float:
+    total = rec["total_cases"]
+    ratio = rec["passed_cases"] / total if total else 0.5
+    return 87.5 - 75.0 * ratio
+
+
+def plot_html(records: Sequence[Dict[str, Any]]) -> str:
+    model = plot_model(records)
+    line = model["line"]
+    items: List[str] = []
+    if line is not None:
+        pair = esc("%s %s" % (model["good"]["slug"], model["bad"]["slug"]))
+        items.append('<span class="drop" data-pair="%s" style="--v:%s;top:12.5%%;height:75%%"></span>'
+                     % (pair, _g(line)))
+        items.append('<p class="same" data-pair="%s" style="--v:%s;top:50%%">%s</p>'
+                     % (pair, _g(line), esc(same_text(model["good"], model["bad"]))))
+    for rec in model["plotted"]:
+        x, y = _coding(rec), _plot_y(rec)
+        failed = rec["verdict"] == "FAIL"
+        tip = esc("%s: %s coding tok/s, %s of %s probes passed under tool_choice=auto"
+                  % (rec["display_name"], display(x), fmt(rec["passed_cases"]), fmt(rec["total_cases"])))
+        items.append('<span class="pt%s" data-slug="%s" style="--v:%s;top:%s" title="%s"></span>'
+                     % (" no" if failed else "", esc(rec["slug"]), _g(x), "%.2f%%" % y, tip))
+        if model["labels"]:
+            items.append('<p class="lbl %s%s" data-slug="%s" style="--v:%s;top:%s"><b>%s of %s</b>%s, %s</p>'
+                         % (model["side"][rec["slug"]], " no" if failed else "", esc(rec["slug"]), _g(x),
+                            "%.2f%%" % y, fmt(rec["passed_cases"]), fmt(rec["total_cases"]),
+                            esc(short_name(rec)), display(x)))
+    items.append('<p class="none"%s>No records to plot</p>' % ("" if model["plotted"] else ""))
+    ticks = "".join('<span style="--v:%g">%s</span>' % (tick, tick) for tick in model["ticks"])
+    alt = "; ".join("%s: %s coding tok/s, %s of %s probes passed" % (
+        rec["display_name"], display(_coding(rec)), fmt(rec["passed_cases"]), fmt(rec["total_cases"]))
+        for rec in model["plotted"])
+    area_style = ' style="--line-v:%s"' % _g(line) if line is not None else ""
     return "\n".join([
-        '<aside class="callout" id="failure-callout" aria-labelledby="failure-callout-title">',
-        '<div class="wrap">',
-        '<div class="callout-box">',
-        '<div class="callout-head">',
-        _eyebrow("Failure diagnostic · silent break"),
-        badge("FAIL"),
+        '<figure class="plot" aria-labelledby="plot-cap">',
+        '<figcaption id="plot-cap">Coding speed against tool-call probes passed'
+        + ('<span class="vh">. Plotted: %s</span>' % esc(alt) if alt else "")
+        + "</figcaption>",
+        '<div class="pl" style="--x-desk:%d;--x-narrow:%d">' % (model["xmax"], model["xmax_narrow"]),
+        '<span class="yl y1">All pass</span><span class="yl y0">None pass</span>',
+        '<div class="area" id="area"%s>%s</div>' % (area_style, "".join(items)),
+        '<div class="xs" aria-hidden="true">%s<em>Coding tok/s</em></div>' % ticks,
         "</div>",
-        '<h2 id="failure-callout-title">Silent <code>tool_choice="auto"</code> break: ' + esc(rec["display_name"]) + "</h2>",
-        '<div class="callout-grid">',
-        "<div>",
-        '<p class="label">Raw content returned under <code>tool_choice="auto"</code></p>',
-        '<pre class="raw"><code>' + esc(case.get("raw_content_preview")) + "</code></pre>",
-        '<p class="case-line">Probe <code>' + esc(case.get("case_id")) + "</code></p>",
-        "</div>",
-        "<div>",
-        '<table class="mini"><thead><tr><th scope="col">Setting</th><th scope="col">Result</th></tr></thead><tbody>',
-        '<tr><th scope="row"><code>tool_choice="auto"</code></th><td>'
-        + badge("FAIL") + ' <span class="note">' + esc(auto_note) + "</span></td></tr>",
-        '<tr><th scope="row"><code>tool_choice="required"</code></th><td>'
-        + fb_badge + ' <span class="note">' + esc(fb_text) + "</span></td></tr>",
-        "</tbody></table>",
-        '<p class="diag">' + esc(rec.get("diagnosis")) + "</p>",
-        '<p class="callout-link"><a href="' + esc(detail_url) + '">Open the full report</a></p>',
-        "</div>",
-        "</div>",
-        "</div>",
-        "</div>",
-        "</aside>",
+        "</figure>",
     ])
 
 
-def _filters(records: Sequence[Dict[str, Any]], engines: Sequence[str]) -> str:
-    present = {rec["platform"] for rec in records}
-    # Base platforms are always listed (zero-record platforms get "(coming soon)");
-    # anything else appears only when the data actually contains it.
-    base = ("apple-silicon", "cuda")
-    platform_order = list(base) + sorted(p for p in present if p not in base)
-    pills = ['<button type="button" class="pill" data-platform="all" aria-pressed="true">All</button>']
-    for code in platform_order:
-        label = platform_label(code) + ("" if code in present else " (coming soon)")
-        disabled = "" if code in present else " disabled"
-        pills.append('<button type="button" class="pill" data-platform="%s" aria-pressed="false"%s>%s</button>'
-                     % (esc(code), disabled, esc(label)))
-    verdicts = ['<button type="button" class="pill" data-verdict="all" aria-pressed="true">All</button>']
-    for verdict in ("PASS", "PARTIAL", "FAIL"):
-        verdicts.append('<button type="button" class="pill" data-verdict="%s" aria-pressed="false">%s</button>'
-                        % (verdict, verdict))
-    options = ['<option value="">All engines</option>']
-    for engine in engines:
-        options.append('<option value="' + esc(engine) + '">' + esc(engine) + "</option>")
-    ram = ['<button type="button" class="seg" data-ram="0" aria-pressed="true">Any</button>']
-    for size in RAM_CHOICES:
-        ram.append('<button type="button" class="seg" data-ram="%d" aria-pressed="false">%d GB</button>'
-                   % (size, size))
+# ---------------------------------------------------------------------------
+# Shared page chrome
+# ---------------------------------------------------------------------------
+
+# Runs before the stylesheet so the stored choice (else the OS preference) is
+# applied before the first paint: no flash of the wrong theme.
+THEME_JS = (
+    '(function(){var d=document.documentElement,t=null;try{t=localStorage.getItem("' + THEME_KEY + '")}catch(e){}'
+    'if(t!=="dark"&&t!=="light"){t=window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}'
+    'd.setAttribute("data-theme",t);d.className+=" js"})()'
+)
+
+
+def _head(page_title: str, description: str, canonical: str, css_href: str,
+          og_type: str, extra_head: str = "") -> str:
     return "\n".join([
-        '<div class="filters" id="filters">',
-        '<div class="filter-row">',
-        '<div class="filter-group"><span class="filter-label" id="lbl-platform">Platform</span>'
-        '<div class="pill-row" id="platform-pills" role="group" aria-labelledby="lbl-platform">'
-        + "".join(pills) + "</div></div>",
-        '<div class="filter-group"><span class="filter-label" id="lbl-verdict">Verdict</span>'
-        '<div class="pill-row" id="verdict-pills" role="group" aria-labelledby="lbl-verdict">'
-        + "".join(verdicts) + "</div></div>",
-        '<div class="filter-group"><label class="filter-label" for="engine">Engine</label>'
-        '<select id="engine" class="select">' + "".join(options) + "</select></div>",
-        '<div class="filter-group filter-grow"><label class="filter-label" for="search">Search</label>'
-        '<input type="search" id="search" class="search" placeholder="Model, engine, quant, hardware" '
-        'autocomplete="off" spellcheck="false"></div>',
-        "</div>",
-        '<div class="filter-row filter-row-fit">',
-        '<div class="filter-group"><span class="filter-label" id="lbl-ram">Can it fit &amp; run?</span>'
-        '<div class="segmented" id="ram-pills" role="group" aria-labelledby="lbl-ram">' + "".join(ram) + "</div></div>",
-        '<p class="fit-status" id="fit-status" aria-live="polite">Pick a RAM size to highlight the models that fit and run.</p>',
-        "</div>",
-        '<p class="filter-status"><span id="filter-status" aria-live="polite"></span> '
-        '<button type="button" class="link-btn reset-filters" id="reset-filters" hidden>Reset filters</button></p>',
-        "</div>",
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        "<title>" + esc(page_title) + "</title>",
+        '<meta name="description" content="' + esc(description) + '">',
+        '<meta name="color-scheme" content="light dark">',
+        '<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">',
+        '<meta name="theme-color" content="#0f1c27" media="(prefers-color-scheme: dark)">',
+        '<link rel="icon" href="data:,">',
+        '<link rel="canonical" href="' + esc(canonical) + '">',
+        '<meta property="og:type" content="' + og_type + '">',
+        '<meta property="og:title" content="' + esc(page_title) + '">',
+        '<meta property="og:description" content="' + esc(description) + '">',
+        '<meta property="og:url" content="' + esc(canonical) + '">',
+        "<script>" + THEME_JS + "</script>",
+        '<link rel="stylesheet" href="' + esc(css_href) + '">',
+        extra_head,
     ])
 
 
-def _leaderboard_row(rec: Dict[str, Any]) -> str:
+def _header(root: str) -> str:
+    index = root + "index.html"
+    return "\n".join([
+        '<header class="top"><div class="wrap">',
+        '<a class="wm" href="' + index + '">' + SITE_TITLE + "</a>",
+        '<nav aria-label="Site"><a href="' + index + '#leaderboard">Leaderboard</a>'
+        '<a href="' + index + '#methodology">Methodology</a>'
+        '<a href="' + root + 'data.json">Data</a>'
+        '<a href="' + root + 'llms.txt">llms.txt</a></nav>',
+        '<button type="button" class="btn" id="theme" aria-label="Switch theme">'
+        '<span class="t-l" aria-hidden="true"></span></button>',
+        "</div></header>",
+    ])
+
+
+def _time(date: str) -> str:
+    if DATE_RE.match(date):
+        return '<time datetime="%s">%s</time>' % (esc(date), esc(date))
+    return esc(date)
+
+
+def _footer(root: str, records: Sequence[Dict[str, Any]]) -> str:
+    data_as_of = max((rec["tested_at"] for rec in records), default="n/a")
+    return "\n".join([
+        '<footer id="footer"><div class="wrap">',
+        '<p class="f-l"><a href="' + root + 'data.json">data.json</a>'
+        '<a href="' + root + 'llms.txt">llms.txt</a>'
+        '<a href="' + root + 'robots.txt">robots.txt</a>'
+        '<a href="' + root + 'sitemap.xml">sitemap.xml</a>'
+        '<a href="' + root + 'index.html#methodology">Report a reproducible failure</a></p>',
+        "<p>Data as of " + _time(data_as_of) + ". " + esc(scope_note(records))
+        + " Static site with no CDN and no tracking. To report a reproducible failure, rerun the probe"
+          " command in the methodology and keep the JSON record it writes.</p>",
+        "</div></footer>",
+    ])
+
+
+# ---------------------------------------------------------------------------
+# Record parts (shared by the leaderboard rows and the report pages)
+# ---------------------------------------------------------------------------
+
+def verdict_html(rec: Dict[str, Any]) -> str:
+    return '<b class="vd vd-%s">%s</b>' % (rec["verdict"].lower(), rec["verdict"])
+
+
+def pips(rec: Dict[str, Any]) -> str:
+    total, passed = rec["total_cases"], rec["passed_cases"]
+    if total > PLOT_MAX_PIPS:  # keep the strip readable: same proportion, fewer pips
+        passed = int(round(PLOT_MAX_PIPS * passed / total))
+        total = PLOT_MAX_PIPS
+    pips_html = "".join('<i class="%s"></i>' % ("on" if index < passed else "off") for index in range(total))
+    return '<span class="pips" aria-hidden="true">%s</span>' % pips_html
+
+
+def cell(cls: str, label: str, inner: str) -> str:
+    """A row cell that carries its own label for the stacked layout."""
+    return '<div class="c %s"><span class="k">%s</span>%s</div>' % (cls, esc(label), inner)
+
+
+def _case_known_keys() -> set:
+    return set(CASE_KEYS) | set(CASE_OPTIONAL_INTS) | {"raw_content_preview", "note", "skipped_auto_passed"}
+
+
+def case_note(case: Dict[str, Any], with_tokens: bool = False) -> str:
+    """A case's note, its reason (unless a plain "ok") and any extra recorded fields."""
+    parts: List[str] = []
+    if case.get("note"):
+        parts.append(esc(case["note"]))
+    reason = case.get("reason")
+    if isinstance(reason, str) and reason and reason != "ok":
+        parts.append(esc(reason))
+    if with_tokens:
+        prompt, completion = case.get("prompt_tokens"), case.get("completion_tokens")
+        if prompt is not None or completion is not None:
+            parts.append("%s prompt, %s completion tokens" % (display(prompt), display(completion)))
+    extras = ["%s=%s" % (key, fmt(value)) for key, value in case.items()
+              if key not in _case_known_keys() and value is not None]
+    if extras:
+        parts.append('<span class="case-x">%s</span>' % esc("; ".join(extras)))
+    return " ".join(parts)
+
+
+def probe_note(rec: Dict[str, Any]) -> str:
+    if not rec["cases"]:
+        return ""
+    if rec.get("measurement_mode") == "12case-harness":
+        return "Full 12-case harness run, reasoning effort %s." % rec["reasoning_effort"]
+    return ("Hand-run record. Only these %s probes were run, not the full 12-case harness."
+            % fmt(rec["total_cases"]))
+
+
+def probes_html(rec: Dict[str, Any]) -> str:
+    if not rec["cases"]:
+        return '<p class="mut">No probe data behind this record.</p>'
+    latencies = [case["latency_ms"] for case in rec["cases"] if _is_int(case.get("latency_ms"))]
+    slowest = max(latencies) if latencies else 0
+    items: List[str] = []
+    for case in rec["cases"]:
+        passed = bool(case.get("passed"))
+        note = "Forced run skipped because auto passed" if case.get("skipped_auto_passed") else case_note(case)
+        latency = ""
+        if _is_int(case.get("latency_ms")):
+            width = 100.0 * case["latency_ms"] / slowest if slowest else 0.0
+            latency = ('<span class="lat"><span class="lb" aria-hidden="true"><i style="width:%.1f%%"></i></span>%d ms</span>'
+                       % (width, case["latency_ms"]))
+        items.append('<li class="%s">%s<span class="vh">%s: </span><code>%s</code>%s%s</li>' % (
+            "ok" if passed else "bad", ICON_OK if passed else ICON_NO,
+            "Pass" if passed else "Fail", brk(case["case_id"]), latency,
+            ('<span class="note">%s</span>' % note) if note else ""))
+    return '<ol class="probes">' + "".join(items) + "</ol>"
+
+
+def _raw_case(rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    for case in rec.get("cases", []):
+        if case.get("raw_content_preview"):
+            return case
+    return None
+
+
+def evidence_html(rec: Dict[str, Any]) -> str:
+    """Needs / Got failure evidence card.  ``Needs`` is a described pattern, not
+    a captured output, and the card says so."""
+    raw_case = _raw_case(rec)
+    if not raw_case:
+        return '<p class="mut">No raw output here. Raw text is kept only when a probe fails.</p>'
+    needs = ('<span class="tk sp">&lt;|start|&gt;</span><wbr><span class="tk">assistant</span> '
+             '<span class="tk need">to=&lt;tool&gt;</span>')
+    return "\n".join([
+        '<div class="diff">',
+        '<div class="dl"><span class="dk">Needs</span><code>' + needs + "</code></div>",
+        '<div class="dl got"><span class="dk">Got</span><code>' + tokens(raw_case["raw_content_preview"]) + "</code></div>",
+        "</div>",
+        "<p class=\"cap\">Got: raw <code>content</code> from <code>" + brk(raw_case["case_id"]) + "</code>. "
+        "Needs: the routing header a working build emits, a described pattern and not a captured output. "
+        "The dashed mark is our annotation.</p>",
+    ])
+
+
+def settings_html(rec: Dict[str, Any]) -> str:
+    forced = rec.get("forced_fallback_passed")
+    if forced is True:
+        forced_html = "<b>Parsed.</b> The forced fallback passed"
+    elif forced is False:
+        forced_html = "<b>Failed too</b>"
+    elif rec.get("measurement_mode") == "12case-harness":
+        forced_html = "Not needed, auto passed"
+    else:
+        forced_html = "No forced run recorded"
+    failed = rec["verdict"] == "FAIL"
+    auto = "<b>%s of %s passed.</b>" % (fmt(rec["passed_cases"]), fmt(rec["total_cases"]))
+    if failed and _mentions_null_calls(rec):
+        auto += " <code>tool_calls</code> was null"
+    return ('<dl class="set"><div class="%s"><dt><code>tool_choice="auto"</code></dt><dd>%s</dd></div>'
+            '<div><dt><code>tool_choice="required"</code></dt><dd>%s</dd></div></dl>'
+            % ("bad" if failed else "ok", auto, forced_html))
+
+
+def metrics_html(rec: Dict[str, Any]) -> str:
+    rows = "".join('<div><dt>%s</dt><dd>%s</dd></div>'
+                   % (esc(label), n_html(rec["metrics"][key], key, unit))
+                   for key, label, unit in metric_rows(rec))
+    if not rows:
+        rows = "<div><dt>Metrics</dt><dd>" + n_html(None) + "</dd></div>"
+    return '<dl class="met">' + rows + "</dl>"
+
+
+def spec_rows(rec: Dict[str, Any]) -> List[Tuple[str, str]]:
+    rows = [
+        ("Model ID", "<code>" + brk(rec["model_id"]) + "</code>"),
+        ("Variant", esc(variant_label(rec["variant_type"]))),
+        ("Quant", "<code>" + brk(rec["quant"]) + "</code>"),
+        ("Draft model", brk(rec["draft_model"]) or '<span class="mut">n/a</span>'),
+        ("Hardware", esc(rec["hardware"])),
+        ("Platform", esc(platform_label(rec["platform"]))),
+        ("RAM", n_html(rec["ram_gib"], None, "GiB")),
+        ("Reasoning effort", esc(rec["reasoning_effort"])),
+        ("Measured by", "<code>" + esc(rec.get("measurement_mode") or "n/a") + "</code>"),
+        ("Tested", _time(rec["tested_at"])),
+    ]
+    if rec.get("evidence_url"):
+        evidence = rec["evidence_url"]
+        if re.match(r"^https?://", evidence):
+            rows.append(("Evidence", '<a href="' + esc(evidence) + '" rel="noopener">' + esc(evidence) + "</a>"))
+        else:
+            rows.append(("Evidence", esc(evidence)))
+    return rows
+
+
+def spec_html(rec: Dict[str, Any]) -> str:
+    rows = "".join("<div><dt>%s</dt><dd>%s</dd></div>" % (esc(label), value) for label, value in spec_rows(rec))
+    return '<dl class="spec">' + rows + "</dl>"
+
+
+def links_html(rec: Dict[str, Any], detail_url: str) -> str:
+    links = ['<a href="%s">Full report</a>' % esc(detail_url)]
+    if rec.get("evidence_url") and re.match(r"^https?://", rec["evidence_url"]):
+        links.append('<a href="%s" rel="noopener">Evidence post</a>' % esc(rec["evidence_url"]))
+    return '<p class="links">' + "".join(links) + "</p>"
+
+
+def drawer_html(rec: Dict[str, Any]) -> str:
+    """Collapsed panel under a row.  It is in the HTML from the start; CSS folds
+    it when JS is available and shows it in full otherwise."""
+    detail_url = "models/%s.html" % rec["slug"]
+    return "\n".join([
+        '<div class="slide" id="d-%s"><div><div class="det">' % esc(rec["slug"]),
+        '<div><h3 class="det-h">Probes</h3>' + probes_html(rec) + '<p class="pn">' + esc(probe_note(rec)) + "</p></div>",
+        '<div><h3 class="det-h">Diagnosis</h3><p>' + esc(rec.get("diagnosis")) + "</p>"
+        + evidence_html(rec) + settings_html(rec) + "</div>",
+        '<div><h3 class="det-h">Throughput</h3>' + metrics_html(rec) + "</div>",
+        '<div class="wide">' + spec_html(rec) + links_html(rec, detail_url) + "</div>",
+        "</div></div></div>",
+    ])
+
+
+# ---------------------------------------------------------------------------
+# Hero and leaderboard
+# ---------------------------------------------------------------------------
+
+def _held(rows: Sequence[Tuple[str, str]]) -> str:
+    body = "".join("<div><dt>%s</dt><dd>%s</dd></div>" % (esc(label), esc(value)) for label, value in rows)
+    return '<dl class="held">' + body + "</dl>"
+
+
+def hero_html(records: Sequence[Dict[str, Any]]) -> str:
+    good, bad = pick_story(records)
+    if good and bad:
+        title = ('<span class="h-k">Coding tok/s, %s build</span>%s tok/s &#8800;<br>usable agent'
+                 % (esc(short_name(bad)), esc(headline(_coding(bad)))))
+        copy = hero_copy(good, bad)
+        rows = held_rows(good, bad)
+    elif records:
+        passes = sum(1 for rec in records if rec["verdict"] == "PASS")
+        fails = sum(1 for rec in records if rec["verdict"] == "FAIL")
+        title = ('<span class="h-k">Local models, real hardware</span>%d configuration%s probed<br>under tool_choice="auto"'
+                 % (len(records), "" if len(records) == 1 else "s"))
+        copy = ('Each record is one tested configuration (model build, quant and engine) under '
+                '<code>tool_choice="auto"</code>. %d passed every probe and %d failed. Probe counts differ '
+                "between records, so this is an initial investigation and not a like-for-like ranking." % (passes, fails))
+        rows = [
+            ("Records", fmt(len(records))),
+            ("Machines", fmt(len(_rigs(records)))),
+            ("Engines", ", ".join(sorted({rec["engine"] for rec in records if rec["engine"]}, key=str.lower)) or "n/a"),
+            ("Probes", _probes_text(records)),
+            ("Scope", SCOPE_TEXT),
+        ]
+    else:
+        title = '<span class="h-k">Local models, real hardware</span>No records yet'
+        copy = ("Run the probe described in the methodology on real hardware, then add the JSON record it "
+                "writes to the data directory.")
+        rows = [("Records", "0"), ("Scope", SCOPE_TEXT)]
+    return "\n".join([
+        '<section class="hero" aria-labelledby="hero-title"><div class="wrap">',
+        '<div class="say"><h1 id="hero-title">' + title + "</h1>",
+        "<p>" + copy + "</p>",
+        _held(rows),
+        "</div>",
+        plot_html(records),
+        "</div></section>",
+    ])
+
+
+def bar_html(records: Sequence[Dict[str, Any]], engines: Sequence[str]) -> str:
+    """Filter bar.  Only platforms and engines that actually have records appear."""
+    platforms = sorted({rec["platform"] for rec in records})
+
+    def seg(key: str, label: str, options: Sequence[Tuple[str, str]], ram: bool = False) -> str:
+        label_id = "l-" + key
+        buttons = "".join(
+            '<button type="button" data-v="%s" aria-pressed="%s">%s%s</button>'
+            % (esc(value), "true" if index == 0 else "false", esc(text),
+               '<span class="vh"> GB</span>' if ram and value != "0" else "")
+            for index, (value, text) in enumerate(options))
+        return ('<div class="f"><span class="fl" id="%s">%s</span>'
+                '<div class="seg" role="group" aria-labelledby="%s" data-seg="%s">%s</div></div>'
+                % (label_id, esc(label), label_id, key, buttons))
+
+    parts = [
+        '<div class="f f-search"><label class="fl" for="search">Search</label>'
+        '<input class="inp" id="search" type="search" placeholder="Model, engine, quant" autocomplete="off" spellcheck="false"></div>',
+        '<button type="button" class="btn more-b" data-more aria-expanded="false" aria-controls="more">'
+        'Filters<span data-count></span>' + CHEV + "</button>",
+        '<div class="more" id="more">',
+    ]
+    if len(platforms) > 1:
+        parts.append(seg("platform", "Platform", [("all", "All")] + [(code, platform_label(code)) for code in platforms]))
+    parts.append(seg("verdict", "Verdict", [("all", "All"), ("PASS", "Pass"), ("PARTIAL", "Partial"), ("FAIL", "Fail")]))
+    options = ['<option value="">All engines</option>'] + ["<option>" + esc(engine) + "</option>" for engine in engines]
+    parts.append('<div class="f f-engine"><label class="fl" for="engine">Engine</label>'
+                 '<select class="inp" id="engine">' + "".join(options) + "</select></div>")
+    parts.append(seg("ram", "Your RAM (GB)", [("0", "Any")] + [(str(size), str(size)) for size in RAM_CHOICES], ram=True))
+    parts.append("</div>")
+    return '<div class="bar" data-bar>' + "".join(parts) + "</div>"
+
+
+def status_text(records: Sequence[Dict[str, Any]]) -> str:
+    if not records:
+        return "No records"
+    return "%d record%s" % (len(records), "" if len(records) == 1 else "s")
+
+
+def column_header() -> str:
+    return ('<div class="hd" aria-hidden="true"><span>Model</span><span>Coding tok/s</span>'
+            '<span>Probes passed under auto</span><span class="r">Long decode<br>tok/s</span>'
+            '<span class="r">First token<br>seconds</span><span class="r">Harmonic<br>mean tok/s</span>'
+            '<span class="r">RAM<br>GiB</span><span>Engine</span><span></span></div>')
+
+
+def row_html(rec: Dict[str, Any], model: Dict[str, Any]) -> str:
     slug = rec["slug"]
     metrics = rec["metrics"]
-    detail_url = "models/" + slug + ".html"
+    detail_url = "models/%s.html" % slug
     search = " ".join([rec["display_name"], rec["model_id"], rec["variant_type"], rec["engine"],
                        rec["quant"], rec["draft_model"], rec["hardware"], rec["platform"],
                        rec["reasoning_effort"], slug]).lower()
     attrs = " ".join([
-        'id="row-%s"' % esc(slug),
         'data-platform="%s"' % esc(rec["platform"]),
         'data-verdict="%s"' % esc(rec["verdict"]),
         'data-engine="%s"' % esc(rec["engine"]),
         'data-ram="%s"' % esc(fmt(rec["ram_gib"])),
         'data-search="%s"' % esc(search),
-        'data-slug="%s"' % esc(slug),
     ])
-    model_cell = ('<a class="model-name" href="' + esc(detail_url) + '">' + esc(rec["display_name"]) + "</a>"
-                  '<span class="tag">' + esc(variant_label(rec["variant_type"])) + "</span>"
-                  '<span class="model-id">' + soft(rec["model_id"]) + "</span>")
-    engine_cell = ('<span class="engine">' + esc(rec["engine"]) + "</span>"
-                   '<span class="quant">' + soft(rec["quant"]) + "</span>")
-    hw_cell = ('<span class="hw">' + esc(rec["hardware"]) + "</span>"
-               '<span class="ram">' + num_html(rec["ram_gib"]) + ' <span class="unit">GiB</span>'
-               '<span class="fit-chip" hidden>Fits</span></span>')
-    verdict_cell = (badge(rec["verdict"], " badge-sm")
-                    + '<span class="probes">' + num_html(rec["passed_cases"]) + " / "
-                    + num_html(rec["total_cases"]) + " probes</span>")
-    pair_cell = ('<span class="pair"><span>' + num_html(metrics.get("long_decode_tok_s"))
-                 + ' <span class="unit">tok/s</span></span><span>'
-                 + num_html(metrics.get("ttft_s")) + ' <span class="unit">s TTFT</span></span></span>')
-    actions = ('<button type="button" class="expand" aria-expanded="false" aria-controls="detail-%s">'
-               '<span class="chev" aria-hidden="true"></span><span class="expand-label">Expand</span></button>'
-               '<a class="detail-link" href="%s">Detail</a>' % (esc(slug), esc(detail_url)))
+    coding = _coding(rec)
+    track = ""
+    if coding is not None and model["xmax"]:
+        track = '<span class="trk" aria-hidden="true"><i style="width:%.1f%%"></i></span>' % (100.0 * coding / model["xmax"])
+    toggle = ('<button type="button" class="tg" data-toggle aria-expanded="false" aria-controls="d-%s">'
+              '<span class="tg-t">Probes and raw output</span><span class="vh"> for %s</span>%s</button>'
+              % (esc(slug), esc(rec["display_name"]), CHEV))
     cells = [
-        td("Model / Variant", model_cell, "cell-model"),
-        td("Engine & Quant", engine_cell),
-        td("Hardware & RAM", hw_cell),
-        td('tool_choice="auto" verdict', verdict_cell, "cell-verdict"),
-        td("Coding tok/s", num_html(metrics.get("coding_tok_s")), "cell-num"),
-        td("Long decode / TTFT", pair_cell, "cell-num"),
-        td("HMean tok/s", num_html(metrics.get("hmean_tok_s")), "cell-num cell-key"),
-        '<td class="cell-actions">' + actions + "</td>",
+        cell("c-m", "Model", '<h4 class="nm-h" id="n-%s"><a class="nm" href="%s">%s</a></h4><span class="sub2">%s</span>'
+             % (esc(slug), esc(detail_url), esc(rec["display_name"]), esc(variant_label(rec["variant_type"])))),
+        cell("c-s", "Coding tok/s", '<div class="sp1">' + n_html(metrics.get("coding_tok_s"), "coding_tok_s") + track + "</div>"),
+        cell("c-v", "Probes passed under auto", '<div class="pb">' + pips(rec)
+             + '<span class="pw">' + verdict_html(rec) + '<span class="pc n">%s of %s</span></span></div>'
+             % (fmt(rec["passed_cases"]), fmt(rec["total_cases"]))),
+        cell("cn", "Long decode tok/s", n_html(metrics.get("long_decode_tok_s"), "long_decode_tok_s", "tok/s")),
+        cell("cn", "First token seconds", n_html(metrics.get("ttft_s"), "ttft_s", "s")),
+        cell("cn", "Harmonic mean tok/s", n_html(metrics.get("hmean_tok_s"), "hmean_tok_s", "tok/s")),
+        cell("cn", "RAM GiB", n_html(rec["ram_gib"], None, "GiB") + '<span data-fit></span>'),
+        cell("c-e", "Engine", '<span class="eng">' + esc(rec["engine"]) + "</span>"),
+        cell("c-t", "", toggle),
     ]
-    return "<tr class=\"row-main\" " + attrs + ">" + "".join(cells) + "</tr>"
+    return ('<article class="rec" id="%s" data-rec="%s" %s aria-labelledby="n-%s"><div class="row" data-hit>%s</div>%s</article>'
+            % (esc(slug), esc(slug), attrs, esc(slug), "".join(cells), drawer_html(rec)))
 
 
-def _leaderboard_detail(rec: Dict[str, Any]) -> str:
-    items = []
-    for case in rec["cases"]:
-        extras = _case_extras(case)
-        note = _case_note(case)
-        if extras:
-            note = (note + " " if note else "") + '<span class="case-extra">' + esc("; ".join(extras)) + "</span>"
-        state = "pass" if case.get("passed") else "fail"
-        items.append('<li class="%s"><span class="dot" aria-hidden="true"></span>'
-                     '<span class="visually-hidden">%s: </span><code>%s</code>'
-                     '<span class="case-note">%s</span></li>'
-                     % (state, "pass" if state == "pass" else "fail", soft(case["case_id"]), note))
-    mode = rec.get("measurement_mode") or "n/a"
-    detail_url = "models/" + rec["slug"] + ".html"
-    return "\n".join([
-        '<tr class="row-detail" id="detail-%s" hidden><td colspan="8">' % esc(rec["slug"]),
-        '<div class="row-detail-inner">',
-        "<div>",
-        "<h3>Diagnosis</h3>",
-        "<p>" + esc(rec.get("diagnosis")) + "</p>",
-        '<p class="row-meta">Measurement mode <code>' + esc(mode) + "</code> · Reasoning effort "
-        + esc(rec["reasoning_effort"]) + "</p>",
-        "</div>",
-        "<div>",
-        "<h3>Probes run <span class=\"num\">" + esc(fmt(rec["passed_cases"])) + " / "
-        + esc(fmt(rec["total_cases"])) + "</span></h3>",
-        '<ul class="case-list">' + "".join(items) + "</ul>",
-        "</div>",
-        "</div>",
-        '<p class="row-more"><a href="' + esc(detail_url) + '">Full report: case table, metrics and provenance</a></p>',
-        "</td></tr>",
-    ])
-
-
-def _leaderboard_table(records: Sequence[Dict[str, Any]]) -> str:
-    head = "\n".join([
-        "<thead><tr>",
-        '<th scope="col" class="col-model">Model / Variant</th>',
-        "<th scope=\"col\" class=\"col-engine\">Engine &amp; Quant</th>",
-        "<th scope=\"col\" class=\"col-hw\">Hardware &amp; RAM</th>",
-        '<th scope="col" class="col-verdict"><code>tool_choice="auto"</code> verdict</th>',
-        '<th scope="col" class="col-num col-coding">Coding tok/s</th>',
-        '<th scope="col" class="col-num col-pair">Long decode / TTFT</th>',
-        '<th scope="col" class="col-num col-hmean">HMean tok/s</th>',
-        '<th scope="col" class="col-actions"><span class="visually-hidden">Actions</span></th>',
-        "</tr></thead>",
-    ])
-    bodies = []
-    last = len(records) - 1
-    for index, rec in enumerate(records):
-        cls = "model is-last" if index == last else "model"
-        bodies.append('<tbody class="%s">%s%s</tbody>' % (cls, _leaderboard_row(rec), _leaderboard_detail(rec)))
+def list_html(records: Sequence[Dict[str, Any]]) -> str:
     if not records:
-        bodies.append('<tbody class="tbody-empty"><tr class="row-empty"><td colspan="8">'
-                      '<div class="empty">No models have been recorded yet.</div></td></tr></tbody>')
-    bodies.append('<tbody class="tbody-empty"><tr id="empty-state" class="row-empty" hidden><td colspan="8">'
-                  '<div class="empty">No models match the current filters. '
-                  '<button type="button" class="link-btn reset-filters">Reset filters</button></div>'
-                  "</td></tr></tbody>")
+        return ('<div class="grp"><p class="rig-empty">No records yet. Run the probe in the methodology '
+                "to add the first one.</p></div>")
+    model = plot_model(records)
+    groups: List[Tuple[str, List[Dict[str, Any]]]] = []
+    for rec in records:
+        for group in groups:
+            if group[0] == rec["hardware"]:
+                group[1].append(rec)
+                break
+        else:
+            groups.append((rec["hardware"], [rec]))
+    out = []
+    for hardware, own in groups:
+        count = "%d record%s" % (len(own), "" if len(own) == 1 else "s")
+        rows = "".join(row_html(rec, model) for rec in own)
+        out.append('<div class="grp"><h3 class="rig"><b>%s</b><span>%s</span></h3>%s</div>'
+                   % (esc(hardware), count, rows))
+    return "".join(out)
+
+
+def leaderboard_html(records: Sequence[Dict[str, Any]], engines: Sequence[str]) -> str:
+    empty_text = ("No models match these filters." if records
+                  else "No records yet. Run the probe in the methodology to add the first one.")
+    reset = '<button type="button" class="btn" data-reset>Reset filters</button>' if records else ""
     return "\n".join([
-        '<table id="leaderboard-table" class="table-stack">',
-        '<caption class="visually-hidden">Models sorted by verdict, test date and harmonic-mean throughput</caption>',
-        head,
-        "".join(bodies),
-        "</table>",
+        '<section id="leaderboard" aria-labelledby="lb-title"><div class="wrap">',
+        '<h2 class="vh" id="lb-title">Leaderboard: tested configurations, sorted by verdict, test date, then harmonic-mean throughput</h2>',
+        bar_html(records, engines),
+        '<p class="st"><span id="status" aria-live="polite">' + status_text(records) + "</span>"
+        ' <button type="button" class="lk" data-reset hidden>Reset</button></p>',
+        column_header(),
+        '<div id="list">' + list_html(records) + "</div>",
+        '<div class="empty" id="empty"%s><p id="empty-t">%s</p>%s</div>' % ("" if records else " hidden", empty_text, reset),
+        "</div></section>",
     ])
 
 
-def _methodology(records: Sequence[Dict[str, Any]]) -> str:
-    rows = []
-    for number, case_id, category, catches in PROBE_CASES:
-        cells = [
-            '<td class="cell-n"><span class="v num">' + str(number) + "</span></td>",
-            '<td class="cell-case"><span class="v"><code>' + case_id + "</code></span></td>",
-            td("Category", '<span class="tag">' + esc(category) + "</span>", "cell-cat"),
-            td("What it catches", esc(catches), "cell-catches"),
-        ]
-        rows.append("<tr>" + "".join(cells) + "</tr>")
-    modes = {mode: 0 for mode in MEASUREMENT_MODES}
-    for rec in records:
-        mode = rec.get("measurement_mode")
-        modes[mode] = modes.get(mode, 0) + 1
-    mode_lines = []
-    for mode in MEASUREMENT_MODES:
-        if mode == "manual-verified-probe":
-            text = "run by hand on real hardware; list only the probes actually executed, which is fewer than the 12 harness cases."
-        else:
-            text = "produced by the probe script above; always cover all 12 cases, including the forced-vs-auto canary."
-        mode_lines.append('<li><code>' + mode + "</code> (" + str(modes.get(mode, 0)) + " records): " + text + "</li>")
-    for mode, count in modes.items():
-        if mode not in MEASUREMENT_MODES:
-            mode_lines.append("<li><code>" + esc(fmt(mode)) + "</code> (" + str(count) + " records).</li>")
+def methodology_html(records: Sequence[Dict[str, Any]]) -> str:
+    case_items = "".join(
+        '<li><span class="c-n">%d</span><code>%s</code><span class="c-c">%s</span><span class="c-w">%s</span></li>'
+        % (number, brk(case_id), esc(category.replace("_", " ")), esc(catches))
+        for number, case_id, category, catches in PROBE_CASES)
+
+    def count(mode: str) -> str:
+        n = _mode_counts(records).get(mode, 0)
+        return "%d record%s" % (n, "" if n == 1 else "s")
+
+    rigs = _rigs(records)
+    machines = "; ".join(rigs) if rigs else "none yet"
     return "\n".join([
-        '<section id="methodology" class="section section-methodology">',
-        '<div class="wrap">',
-        _eyebrow("02 · Methodology"),
-        "<h2>What the 12-case probe harness tests</h2>",
-        '<p class="section-lede">Each model is offered OpenAI-compatible tools and asked, turn by turn, to do '
-        "the things an agent actually does: call one tool, call two at once, read a tool result and answer, "
-        "respect a schema, leave optional arguments alone, and stay quiet when no tool is needed. "
-        'Every request runs under <code>tool_choice="auto"</code>, which is exactly where silent breaks hide.</p>',
-        '<div class="rules">',
-        "<div><h3>Verdict rule</h3><p>PASS when every case passes. FAIL when zero cases outside the restraint "
-        "and canary categories pass, or when the auto pass rate drops below 50%. Everything else is PARTIAL.</p></div>",
-        "<div><h3>Fit rule</h3><p>A model fits a machine with R GB of RAM when <code>ram_gib &lt;= R * 0.78</code>, "
-        "reserving the rest as headroom for the operating system and the inference runtime.</p></div>",
-        "<div><h3>Sort order</h3><p>Rows are ordered by verdict, then newest test date, then harmonic-mean "
-        "throughput. Figures are reproduced exactly as recorded; missing values show as n/a.</p></div>",
-        "</div>",
-        '<div class="cmd-head"><h3>Reproduce a run</h3>'
-        '<button type="button" class="copy" data-copy-target="probe-command"><span class="copy-label">Copy command</span></button></div>',
-        '<div class="cmd"><pre id="probe-command"><code>' + esc(PROBE_CLI) + "</code></pre></div>",
-        '<h3 class="cases-title">The 12 cases</h3>',
-        '<table class="cases table-stack">',
-        '<caption class="visually-hidden">The 12 probe cases and the regression each one catches</caption>',
-        "<thead><tr><th scope=\"col\" class=\"col-n\">#</th><th scope=\"col\">Case</th>"
-        '<th scope="col">Category</th><th scope="col">What it catches</th></tr></thead>',
-        "<tbody>" + "".join(rows) + "</tbody>",
-        "</table>",
-        '<h3 class="cases-title">Measurement modes + data honesty</h3>',
-        '<ul class="modes">' + "".join(mode_lines) + "</ul>",
-        "<p>Nothing is interpolated, averaged or invented. Manual records name only the probes that were "
-        "actually run, tok/s figures are copied verbatim from the benchmark session, and failed probes keep "
-        "their raw output so a break can be diagnosed instead of guessed at.</p>",
-        "</div>",
-        "</section>",
+        '<section id="methodology" aria-labelledby="m-title"><div class="wrap">',
+        '<div class="m-top"><div class="m-intro"><h2 id="m-title">How the 12 probes work</h2>',
+        "<p>Each model configuration gets OpenAI-compatible tools and is asked to do what an agent does: "
+        "call one tool, call two at once, read a result, respect a schema, and stay quiet when no tool is "
+        'needed. Every request uses <code>tool_choice="auto"</code> at <code>temperature=0</code>; the two '
+        "restraint cases are negative controls in which calling a tool would be the wrong answer.</p>",
+        '<dl class="rules">',
+        "<div><dt>Verdict</dt><dd>PASS when every case passes. FAIL when no case outside restraint and "
+        "canary passes, or when the pass rate is under 50%. Anything else is PARTIAL.</dd></div>",
+        "<div><dt>RAM fit</dt><dd>A model fits when <code>ram_gib &lt;= RAM * 0.78</code>. The rest is "
+        "headroom for the OS and runtime.</dd></div>",
+        "<div><dt>Order</dt><dd>Verdict, then newest test date, then harmonic-mean throughput. The order "
+        "is a reading aid, not a ranking: records were probed with different case counts.</dd></div>",
+        "<div><dt>Data</dt><dd>Nothing is interpolated or averaged in. Missing values show as n/a. "
+        "<code>12case-harness</code> (" + count("12case-harness") + ") always covers all 12 cases. "
+        "<code>manual-verified-probe</code> (" + count("manual-verified-probe") + ") lists only the probes "
+        "that were run by hand.</dd></div>",
+        "<div><dt>Scope</dt><dd>A verdict describes one tested configuration: this model build, this quant "
+        'and this engine, under <code>tool_choice="auto"</code>. It is not a verdict on the base model.</dd></div>',
+        "</dl></div>",
+        '<div class="m-cli"><div class="cli-h"><h3>Run it on your machine</h3>'
+        '<button type="button" class="btn" data-copy="cli">Copy command</button></div>'
+        '<pre id="cli">' + esc(PROBE_CLI) + "</pre></div></div>",
+        '<h3 class="m-h">The 12 cases</h3><ol class="cases">' + case_items + "</ol>",
+        '<div class="honesty"><h3>What these results do and do not show</h3><ul>',
+        "<li>Records were probed with different case counts (12-case harness versus hand-run probes), so "
+        "pass counts are not directly comparable between rows. This is an initial investigation, not a "
+        "calibrated benchmark.</li>",
+        "<li>A failure is only attributed to the base model when a diagnosis isolates it. A broken "
+        '<code>tool_choice="auto"</code> call can also come from the chat template, the parser, the quant '
+        "or the engine; until that is isolated, this site records only that a failure was observed under "
+        "this configuration.</li>",
+        "<li>Coding tok/s is copied from the benchmark session recorded with each model. The probe harness "
+        "does not measure speed, and speed is never combined with probe results into one score.</li>",
+        "<li>All records so far come from these machines: " + esc(machines) + ". No other hardware has "
+        "been measured.</li>",
+        "</ul></div>",
+        "</div></section>",
     ])
 
 
 def render_index(records: Sequence[Dict[str, Any]], site_url: str,
                  engines: Sequence[str]) -> str:
     n = len(records)
-    counts = {"PASS": 0, "PARTIAL": 0, "FAIL": 0}
-    for rec in records:
-        counts[rec["verdict"]] += 1
-    total_probes = sum(rec["total_cases"] for rec in records)
     data_as_of = max((rec["tested_at"] for rec in records), default="n/a")
-
-    title = 'Local Tool Bench: real-hardware tool_choice="auto" compatibility for local LLMs'
-    description = ("Leaderboard of local LLMs tested for tool calling under tool_choice=auto on real hardware: "
-                   "verdicts, probe pass counts, coding and harmonic-mean throughput, long-decode speed and "
-                   "TTFT. Data as of " + data_as_of + ".")
-    eyebrow = ("Local LLM leaderboard · Data as of "
-               '<time datetime="%s">%s</time>' % (esc(data_as_of), esc(data_as_of))
-               if DATE_RE.match(data_as_of) else "Local LLM leaderboard")
     when = data_as_of if DATE_RE.match(data_as_of) else None
+
+    title = 'Local Tool Bench: tool_choice="auto" tool calling for local LLMs, measured on real hardware'
+    description = ("Initial investigation of local LLM configurations (model build, quant and engine) probed "
+                   'for tool calling under tool_choice=auto on real hardware, with coding tok/s reported '
+                   "separately from probe pass rates. Data as of " + data_as_of + ".")
 
     website = {
         "@context": "https://schema.org", "@type": "WebSite",
-        "name": SITE_TITLE, "url": site_url + "/", "description": TAGLINE,
+        "name": SITE_TITLE, "url": site_url + "/", "description": tagline(records),
         "publisher": _org(),
     }
     itemlist = {
         "@context": "https://schema.org", "@type": "ItemList",
-        "name": SITE_TITLE + " leaderboard", "numberOfItems": n,
+        "name": SITE_TITLE + " tested configurations", "numberOfItems": n,
         "itemListElement": [
             {"@type": "ListItem", "position": index + 1, "name": rec["display_name"],
              "url": "%s/models/%s.html" % (site_url, rec["slug"])}
@@ -851,8 +1298,9 @@ def render_index(records: Sequence[Dict[str, Any]], site_url: str,
     dataset = {
         "@context": "https://schema.org", "@type": "Dataset",
         "name": SITE_TITLE + ": local LLM tool calling results",
-        "description": "Real-hardware tool_choice=\"auto\" compatibility results for %d local model(s), "
-                       "with throughput metrics, verdicts and raw failure diagnostics." % n,
+        "description": "Initial investigation: tool_choice=\"auto\" compatibility results for %d local model "
+                       "configuration(s) (model build, quant and engine), with throughput metrics kept "
+                       "separate from probe verdicts and raw failure diagnostics." % n,
         "url": site_url + "/",
         "dateModified": when,
         "keywords": ["local LLM", "tool calling", "tool_choice", "GGUF", "leaderboard"] + sorted(engines),
@@ -864,40 +1312,7 @@ def render_index(records: Sequence[Dict[str, Any]], site_url: str,
             "encodingFormat": "application/json",
         },
     }
-    head_extra = "\n".join([
-        '<script>document.documentElement.className += " js";</script>',
-        jsonld(website), jsonld(itemlist), jsonld(dataset),
-    ])
-
-    callout_rec, callout_case = pick_failure_callout(records)
-    callout = _callout(callout_rec, callout_case) if callout_rec and callout_case else ""
-
-    hero = "\n".join([
-        '<section class="hero">',
-        '<div class="wrap">',
-        _eyebrow(eyebrow),
-        '<h1>Real-hardware <code>tool_choice="auto"</code> compatibility for local LLMs: not just tok/s.</h1>',
-        '<p class="lede">A model can post impressive tok/s and still silently drop every tool call under '
-        'tool_choice="auto", which turns an agent into a chatbot that only looks like it works. '
-        "Every record here was measured on real hardware, lists exactly which probes were run, and keeps the "
-        "raw failure snippets so a break can be diagnosed rather than guessed at.</p>",
-        _stats_strip(counts, n, total_probes),
-        "</div>",
-        "</section>",
-    ])
-
-    leaderboard = "\n".join([
-        '<section id="leaderboard" class="section section-leaderboard">',
-        '<div class="wrap">',
-        '<div class="section-head">',
-        "<div>" + _eyebrow("01 · Results") + "<h2>Leaderboard</h2></div>",
-        '<p class="section-note">Sorted by verdict, test date, then harmonic-mean throughput.</p>',
-        "</div>",
-        _filters(records, engines),
-        _leaderboard_table(records),
-        "</div>",
-        "</section>",
-    ])
+    head_extra = "\n".join([jsonld(website), jsonld(itemlist), jsonld(dataset)])
 
     return "\n".join([
         "<!DOCTYPE html>",
@@ -906,15 +1321,14 @@ def render_index(records: Sequence[Dict[str, Any]], site_url: str,
         _head(title, description, site_url + "/", "style.css", "website", head_extra),
         "</head>",
         "<body>",
-        '<a class="skip-link" href="#main">Skip to content</a>',
+        '<a class="skip" href="#main">Skip to content</a>',
         _header(""),
         '<main id="main" tabindex="-1">',
-        hero,
-        callout,
-        leaderboard,
-        _methodology(records),
+        hero_html(records),
+        leaderboard_html(records, engines),
+        methodology_html(records),
         "</main>",
-        _footer("", data_as_of),
+        _footer("", records),
         '<script src="app.js"></script>',
         "</body>",
         "</html>",
@@ -923,90 +1337,54 @@ def render_index(records: Sequence[Dict[str, Any]], site_url: str,
 
 
 # ---------------------------------------------------------------------------
-# Detail pages
+# Detail report pages
 # ---------------------------------------------------------------------------
 
-def _meta_dl(rec: Dict[str, Any]) -> str:
-    items: List[Tuple[str, str]] = [
-        ("Variant", esc(variant_label(rec["variant_type"])) + ' <span class="tag">' + esc(rec["variant_type"]) + "</span>"),
-        ("Engine", esc(rec["engine"])),
-        ("Quant", '<span class="mono">' + soft(rec["quant"]) + "</span>"),
-        ("Draft model", soft(rec["draft_model"])),
-        ("Hardware", esc(rec["hardware"])),
-        ("Platform", esc(platform_label(rec["platform"])) + ' <span class="tag">' + esc(rec["platform"]) + "</span>"),
-        ("RAM", num_html(rec["ram_gib"]) + ' <span class="unit">GiB</span>'),
-        ("Reasoning effort", esc(rec["reasoning_effort"])),
-        ("Tested", '<time datetime="%s">%s</time>' % (esc(rec["tested_at"]), esc(rec["tested_at"]))),
-        ("Measurement mode", "<code>" + esc(rec.get("measurement_mode") or "n/a") + "</code>"),
-    ]
-    fallback = rec.get("forced_fallback_passed")
-    if fallback is True:
-        fallback_html = badge("PASS") + ' <span class="note">tool_choice=required parsed a valid call</span>'
-    elif fallback is False:
-        fallback_html = badge("FAIL") + ' <span class="note">tool_choice=required also failed</span>'
-    else:
-        fallback_html = '<span class="na">n/a</span> <span class="note">no forced run recorded</span>'
-    items.append(("Probes", num_html(rec["passed_cases"]) + " / " + num_html(rec["total_cases"])
-                  + ' <span class="note">auto pass rate ' + esc(fmt(rec["auto_tool_pass_rate"])) + "%</span>"))
-    items.append(("Forced fallback", fallback_html))
-    evidence = rec.get("evidence_url") or ""
-    if evidence:
-        if re.match(r"^https?://", evidence):
-            items.append(("Evidence", '<a href="' + esc(evidence) + '" rel="noopener">' + esc(evidence) + "</a>"))
-        else:
-            items.append(("Evidence", '<span class="mono">' + esc(evidence) + "</span>"))
-    return ('<dl class="meta">'
-            + "".join("<div><dt>%s</dt><dd>%s</dd></div>" % (esc(label), value) for label, value in items)
-            + "</dl>")
-
-
-def _metrics_table(rec: Dict[str, Any]) -> str:
-    rows = []
-    for key, value in rec["metrics"].items():
-        rows.append("<tr><td>" + esc(metric_label(key)) + "</td>"
-                    '<td class="col-key mono-key">' + esc(key) + "</td>"
-                    + '<td class="cell-num">' + num_html(value) + "</td></tr>")
+def metrics_table(rec: Dict[str, Any]) -> str:
+    rows = "".join(
+        '<tr><td data-label="Metric">%s</td><td data-label="Key" class="col-key"><code>%s</code></td>'
+        '<td data-label="Value" class="cell-num">%s</td></tr>'
+        % (esc(label), esc(key), n_html(rec["metrics"][key], key, unit))
+        for key, label, unit in metric_rows(rec))
     if not rows:
-        rows.append('<tr><td colspan="3">No metrics recorded.</td></tr>')
+        rows = '<tr><td colspan="3">No metrics recorded.</td></tr>'
     return "\n".join([
-        '<table class="metrics">',
-        '<caption class="visually-hidden">Throughput and quality metrics recorded for this model</caption>',
-        "<thead><tr><th scope=\"col\">Metric</th><th scope=\"col\" class=\"col-key\">Metric key</th>"
-        '<th scope="col" class="col-num">Value</th></tr></thead>',
-        "<tbody>" + "".join(rows) + "</tbody>",
+        '<table class="tbl met-t">',
+        '<caption class="vh">Throughput and quality metrics recorded for this configuration</caption>',
+        '<thead><tr><th scope="col">Metric</th><th scope="col" class="col-key">Metric key</th>'
+        '<th scope="col" class="cell-num">Value</th></tr></thead>',
+        "<tbody>" + rows + "</tbody>",
         "</table>",
     ])
 
 
-def _cases_table(rec: Dict[str, Any]) -> str:
+def cases_table(rec: Dict[str, Any]) -> str:
     rows = []
-    for case in rec["cases"]:
+    for number, case in enumerate(rec["cases"], 1):
         passed = bool(case.get("passed"))
-        result = ('<span class="badge badge-pass badge-sm">PASS</span>' if passed
-                  else '<span class="badge badge-fail badge-sm">FAIL</span>')
-        note = _case_note(case)
-        extras = _case_extras(case)
-        if extras:
-            note = (note + " " if note else "") + '<span class="case-extra">' + esc("; ".join(extras)) + "</span>"
-        tokens = num_html(case.get("prompt_tokens")) + " / " + num_html(case.get("completion_tokens"))
+        note = "Forced run skipped because auto passed" if case.get("skipped_auto_passed") else case_note(case, with_tokens=True)
         raw = case.get("raw_content_preview")
-        raw_html = '<pre class="raw"><code>' + esc(raw) + "</code></pre>" if raw else '<span class="na">n/a</span>'
-        cells = [
-            td("Case", "<code>" + soft(case["case_id"]) + "</code>", "cell-case"),
-            td("Category", esc(case["category"])),
-            td("Result", result, "cell-result"),
-            td("Latency", num_html(case.get("latency_ms")) + ' <span class="unit">ms</span>'),
-            td("Tokens p / c", tokens),
-            td("Note / reason", note if note else '<span class="na">n/a</span>', "cell-note"),
-            td("Raw snippet", raw_html, "cell-raw"),
-        ]
-        rows.append('<tr class="%s">%s</tr>' % ("pass" if passed else "fail", "".join(cells)))
+        raw_html = '<pre class="raw"><code>' + esc(raw) + "</code></pre>" if raw else '<span class="mut">n/a</span>'
+        rows.append(
+            '<tr class="%s"><td class="cell-n">%d</td>'
+            '<td data-label="Case" class="cell-case"><code>%s</code></td>'
+            '<td data-label="Category">%s</td>'
+            '<td data-label="Result" class="cell-result">%s</td>'
+            '<td data-label="Latency" class="cell-num">%s</td>'
+            '<td data-label="Tokens in / out" class="cell-num">%s / %s</td>'
+            '<td data-label="Note">%s</td>'
+            '<td data-label="Raw snippet" class="cell-raw">%s</td></tr>'
+            % ("pass" if passed else "fail", number, brk(case["case_id"]), esc(case["category"]),
+               verdict_html({"verdict": "PASS" if passed else "FAIL"}),
+               (("%d ms" % case["latency_ms"]) if _is_int(case.get("latency_ms")) else '<span class="mut">n/a</span>'),
+               display(case.get("prompt_tokens")), display(case.get("completion_tokens")),
+               note or '<span class="mut">n/a</span>', raw_html))
     return "\n".join([
-        '<table class="cases-detail table-stack">',
-        '<caption class="visually-hidden">Every probe run against this model</caption>',
-        "<thead><tr><th scope=\"col\">Case</th><th scope=\"col\">Category</th><th scope=\"col\">Result</th>"
-        '<th scope="col" class="col-num">Latency</th><th scope="col">Tokens (p / c)</th>'
-        '<th scope="col">Note / reason</th><th scope="col">Raw snippet</th></tr></thead>',
+        '<table class="tbl case-t">',
+        '<caption class="vh">Every probe run against this configuration</caption>',
+        '<thead><tr><th scope="col" class="col-n">#</th><th scope="col">Case</th><th scope="col">Category</th>'
+        '<th scope="col">Result</th><th scope="col" class="cell-num">Latency</th><th scope="col">Tokens (in / out)</th>'
+        "<th scope=\"col\">Note</th><th scope=\"col\">Raw snippet</th></tr></thead>",
         "<tbody>" + "".join(rows) + "</tbody>",
         "</table>",
     ])
@@ -1021,18 +1399,20 @@ def render_detail(rec: Dict[str, Any], records: Sequence[Dict[str, Any]], site_u
     metrics = rec["metrics"]
     mode = rec.get("measurement_mode") or "n/a"
 
-    title = "%s: %s on tool_choice=\"auto\" · %s" % (rec["display_name"], rec["verdict"], SITE_TITLE)
+    title = '%s: %s under tool_choice="auto" · %s' % (rec["display_name"], rec["verdict"], SITE_TITLE)
     description = ("%s: %s, %s/%s probes passed under tool_choice=auto on %s. Engine %s, quant %s. Coding %s tok/s, "
-                   "HMean %s tok/s. Data as of %s." % (
+                   "harmonic mean %s tok/s. Tested %s." % (
                        rec["display_name"], rec["verdict"], fmt(rec["passed_cases"]), fmt(rec["total_cases"]),
-                       rec["hardware"], rec["engine"], rec["quant"], fmt(metrics.get("coding_tok_s")),
-                       fmt(metrics.get("hmean_tok_s")), rec["tested_at"]))
-    summary = ("%s: %s of %s probes passed under tool_choice=auto (auto pass rate %s%%). %s"
+                       rec["hardware"], rec["engine"], rec["quant"], display(metrics.get("coding_tok_s"), "coding_tok_s"),
+                       display(metrics.get("hmean_tok_s"), "hmean_tok_s"), rec["tested_at"]))
+    summary = ("%s: %s of %s probes passed under tool_choice=auto (auto pass rate %s%%) on %s as one tested "
+               "configuration (%s, %s, %s). %s"
                % (rec["verdict"], fmt(rec["passed_cases"]), fmt(rec["total_cases"]),
-                  fmt(rec["auto_tool_pass_rate"]), rec["hardware"]))
+                  fmt(rec["auto_tool_pass_rate"]), rec["hardware"], rec["display_name"], rec["quant"],
+                  rec["engine"], rec["diagnosis"]))
     dataset = {
         "@context": "https://schema.org", "@type": "Dataset",
-        "name": "%s: tool_choice=\"auto\" probe record" % rec["display_name"],
+        "name": '%s: tool_choice="auto" probe record' % rec["display_name"],
         "description": summary,
         "url": page_url,
         "dateModified": rec["tested_at"],
@@ -1054,7 +1434,7 @@ def render_detail(rec: Dict[str, Any], records: Sequence[Dict[str, Any]], site_u
         "dateModified": rec["tested_at"],
         "author": _org(),
         "publisher": _org(),
-        "articleBody": summary + " " + rec["diagnosis"],
+        "articleBody": summary,
         "about": rec["display_name"],
         "mentions": rec["engine"],
         "mainEntityOfPage": page_url,
@@ -1063,18 +1443,17 @@ def render_detail(rec: Dict[str, Any], records: Sequence[Dict[str, Any]], site_u
 
     pager = []
     if prev_rec:
-        pager.append('<a class="pager-prev" href="../models/%s.html">&larr; %s</a>'
+        pager.append('<a class="pager-prev" href="%s.html">&larr; %s</a>'
                      % (esc(prev_rec["slug"]), esc(prev_rec["display_name"])))
     pager.append('<a class="pager-back" href="../index.html#leaderboard">Back to leaderboard</a>')
     if next_rec:
-        pager.append('<a class="pager-next" href="../models/%s.html">%s &rarr;</a>'
+        pager.append('<a class="pager-next" href="%s.html">%s &rarr;</a>'
                      % (esc(next_rec["slug"]), esc(next_rec["display_name"])))
 
     evidence = rec.get("evidence_url") or ""
-    evidence_html = ""
+    evidence_link = ""
     if evidence and re.match(r"^https?://", evidence):
-        evidence_html = ('<p class="evidence">Evidence: <a href="' + esc(evidence) + '" rel="noopener">'
-                         + esc(evidence) + "</a></p>")
+        evidence_link = '<p class="evidence">Evidence: <a href="' + esc(evidence) + '" rel="noopener">' + esc(evidence) + "</a></p>"
 
     return "\n".join([
         "<!DOCTYPE html>",
@@ -1083,33 +1462,38 @@ def render_detail(rec: Dict[str, Any], records: Sequence[Dict[str, Any]], site_u
         _head(title, description, page_url, "../style.css", "article", head_extra),
         "</head>",
         "<body>",
-        '<a class="skip-link" href="#main">Skip to content</a>',
+        '<a class="skip" href="#main">Skip to content</a>',
         _header("../"),
-        '<main id="main" class="wrap report" tabindex="-1">',
-        '<nav class="breadcrumb" aria-label="Breadcrumb"><ol>'
-        '<li><a href="../index.html">Leaderboard</a></li>'
-        '<li aria-current="page">' + esc(rec["display_name"]) + "</li></ol></nav>",
+        '<main id="main" class="rep" tabindex="-1"><div class="wrap">',
+        '<nav class="crumb" aria-label="Breadcrumb"><a href="../index.html#leaderboard">Leaderboard</a>'
+        '<span aria-hidden="true">/</span><span aria-current="page">' + esc(rec["display_name"]) + "</span></nav>",
         "<article>",
-        _eyebrow("Model report · Tested <time datetime=\"%s\">%s</time>" % (esc(rec["tested_at"]), esc(rec["tested_at"]))),
+        '<p class="eyebrow">Report · tested ' + _time(rec["tested_at"]) + " · measured by <code>" + esc(mode) + "</code></p>",
         "<h1>" + esc(rec["display_name"]) + "</h1>",
-        '<p class="report-sub">' + badge(rec["verdict"]) + "<span>"
-        + num_html(rec["passed_cases"]) + " / " + num_html(rec["total_cases"])
-        + ' probes under <code>tool_choice="auto"</code> · auto pass rate '
-        + num_html(rec["auto_tool_pass_rate"]) + "%</span></p>",
-        '<p class="model-id-line">Model ID <code>' + soft(rec["model_id"]) + "</code></p>",
-        _meta_dl(rec),
-        '<section id="metrics"><h2>Metrics</h2>' + _metrics_table(rec) + "</section>",
-        '<section id="cases"><h2>Case-by-case results</h2><p class="section-lede">Measurement mode '
-        + "<code>" + esc(mode) + "</code>. " + esc(fmt(rec["passed_cases"])) + " of "
-        + esc(fmt(rec["total_cases"])) + " probes passed; latency and token counts show n/a when the record does not carry them.</p>"
-        + _cases_table(rec) + "</section>",
-        '<section id="diagnosis"><h2>Diagnosis</h2>'
-        '<p class="diag-quote">' + esc(rec.get("diagnosis")) + "</p>" + evidence_html
-        + '<h3>Source note</h3><p class="source">' + esc(rec.get("source_note")) + "</p></section>",
+        '<p class="lede">' + verdict_html(rec) + ' <span class="pc n">' + fmt(rec["passed_cases"]) + " of "
+        + fmt(rec["total_cases"]) + '</span> probes passed under <code>tool_choice="auto"</code> on '
+        + esc(rec["hardware"]) + ". This verdict describes the tested configuration (model build, quant and "
+        "engine), not the base model in general.</p>",
+        '<p class="id-line">Model ID <code>' + brk(rec["model_id"]) + "</code></p>",
+        '<section id="configuration" aria-labelledby="h-config"><h2 id="h-config">Configuration</h2>'
+        + spec_html(rec) + "</section>",
+        '<section id="diagnosis" aria-labelledby="h-diag"><h2 id="h-diag">Diagnosis</h2>'
+        '<p class="diag">' + esc(rec.get("diagnosis")) + "</p>" + evidence_link + settings_html(rec) + "</section>",
+        '<section id="evidence" aria-labelledby="h-evid"><h2 id="h-evid">Raw failure evidence</h2>'
+        + evidence_html(rec) + "</section>",
+        '<section id="cases" aria-labelledby="h-cases"><h2 id="h-cases">Case-by-case results</h2>'
+        '<p class="sec-note">Measured by <code>' + esc(mode) + "</code>. " + esc(probe_note(rec)) + "</p>"
+        + cases_table(rec) + "</section>",
+        '<section id="metrics" aria-labelledby="h-metrics"><h2 id="h-metrics">Metrics</h2>'
+        '<p class="sec-note">Copied verbatim from the benchmark session recorded with this model; the probe '
+        "harness does not measure speed.</p>" + metrics_table(rec) + "</section>",
+        '<section id="provenance" aria-labelledby="h-prov"><h2 id="h-prov">Provenance</h2>'
+        '<p class="diag">' + esc(rec.get("source_note")) + "</p></section>",
         "</article>",
         '<nav class="pager" aria-label="Model reports">' + "".join(pager) + "</nav>",
-        "</main>",
-        _footer("../", max(r["tested_at"] for r in records)),
+        "</div></main>",
+        _footer("../", records),
+        '<script src="../app.js"></script>',
         "</body>",
         "</html>",
         "",
@@ -1146,13 +1530,19 @@ def render_llms_txt(records: Sequence[Dict[str, Any]], site_url: str) -> str:
     lines = [
         "# " + SITE_TITLE,
         "",
-        "> Real-hardware tool_choice=\"auto\" compatibility for local LLMs, not just tok/s. Data as of %s." % data_as_of,
+        '> tool_choice="auto" compatibility results for local LLM configurations (model build, quant and engine), '
+        "measured on real hardware, not just tok/s. Data as of %s." % data_as_of,
         "",
-        "Models are probed on real hardware for tool_choice=\"auto\" behaviour. The harness defines 12 cases (single calls, "
-        "parallel calls, multi-turn round trips, strict schemas, optional arguments, restraint, numeric types, "
-        "ambiguous tool selection and a forced-vs-auto canary). Verdict rule: PASS when every case passes; "
-        "FAIL when zero non-restraint cases pass or the auto pass rate is below 50%; otherwise PARTIAL. "
-        "Manual-verified-probe records list only the probes actually run, and nothing is interpolated or invented.",
+        "Scope: " + scope_note(records) + " Each record is one tested configuration under tool_choice=\"auto\"; "
+        "a verdict is not a verdict on the base model. Records use different probe counts (12-case harness "
+        "versus hand-run probes), so they are not a like-for-like ranking. Coding tok/s comes from each model's "
+        "benchmark session, not from the probe harness, and is reported separately from probe pass rates.",
+        "",
+        "The harness defines 12 cases (single calls, parallel calls, multi-turn round trips, strict schemas, "
+        "optional arguments, restraint, numeric types, ambiguous tool selection and a forced-vs-auto canary). "
+        "Verdict rule: PASS when every case passes; FAIL when zero non-restraint cases pass or the auto pass "
+        "rate is below 50%; otherwise PARTIAL. Manual-verified-probe records list only the probes actually run, "
+        "and nothing is interpolated or invented.",
         "",
         "## Models (%d)" % len(records),
         "",
@@ -1161,13 +1551,12 @@ def render_llms_txt(records: Sequence[Dict[str, Any]], site_url: str) -> str:
         lines.append("No models recorded yet.")
     for rec in records:
         url = "%s/models/%s.html" % (site_url, rec["slug"])
-        ram = fmt(rec["ram_gib"])
         lines.append("- [%s](%s): %s %s/%s probes. Variant: %s (%s). Engine: %s. Quant: %s. Draft model: %s. Tested: %s." % (
             rec["display_name"], url, rec["verdict"], fmt(rec["passed_cases"]), fmt(rec["total_cases"]),
             variant_label(rec["variant_type"]), rec["variant_type"], rec["engine"], rec["quant"],
             rec["draft_model"], rec["tested_at"]))
         lines.append("  Hardware: %s, %s GiB RAM. Platform: %s. Reasoning effort: %s. %s." % (
-            rec["hardware"], ram, platform_label(rec["platform"]), rec["reasoning_effort"], _llm_metrics(rec)))
+            rec["hardware"], fmt(rec["ram_gib"]), platform_label(rec["platform"]), rec["reasoning_effort"], _llm_metrics(rec)))
         extra = []
         fallback = rec.get("forced_fallback_passed")
         if fallback is not None:
@@ -1184,7 +1573,7 @@ def render_llms_txt(records: Sequence[Dict[str, Any]], site_url: str) -> str:
     lines.extend([
         "## Methodology",
         "",
-        "The harness offers OpenAI-compatible tools and checks 12 cases under tool_choice=auto: " + case_ids + ".",
+        "The harness offers OpenAI-compatible tools and checks 12 cases under tool_choice=auto: " + case_ids + ". "
         "Verdict rule: PASS when every case passes; FAIL when zero non-restraint cases pass or the auto pass rate "
         "is below 50%; otherwise PARTIAL. RAM fit rule: a model fits R GB when ram_gib <= R * 0.78.",
         "",
@@ -1228,645 +1617,597 @@ def render_sitemap(records: Sequence[Dict[str, Any]], site_url: str) -> str:
 # Assets
 # ---------------------------------------------------------------------------
 
-STYLE_CSS = r"""/* Local Tool Bench: editorial light-mode stylesheet. No external resources. */
-:root {
-  --paper: #faf9f6;
-  --paper-2: #f3f1ec;
-  --ink: #15171a;
-  --ink-2: #3a3e44;
-  --muted: #5b6069;
-  --rule: #e2dfd8;
-  --accent: #0b4fa8;
-  --accent-tint: #eaf1fa;
-  --accent-rule: #b9cfe8;
-  --pass: #1b7f4d; --pass-tint: #eef6f1; --pass-rule: #bfdcc9;
-  --partial: #a15c00; --partial-tint: #fbf3e4; --partial-rule: #ecd3a8;
-  --fail: #b3261e; --fail-tint: #fbeeed; --fail-rule: #ecc2be;
-  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
-  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --max: 1120px;
-}
+STYLE_CSS = r"""/* Local Tool Bench: Lab Spec Sheet. Light and dark themes. No external resources. */
+:root { --bg:#ffffff; --sf:#edf3f7; --field:#ffffff; --hover:#f1f5f8; --ink:#0b1b28; --ink2:#33475a; --mut:#54677a; --ln:#d3dee6; --ln2:#a5b7c5; --grid:#dbe6ee; --ok:#0d5bbf; --bad:#cf2411; --on-bad:#fff; --part:#855000; --fit:#0d5bbf; --fit-bg:#e6f0fb; --focus:#0d5bbf; --warn:#6b4500; --warn-bg:#fbeecb; --cond:"Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", "Helvetica Neue", Arial, sans-serif; --sans:"Avenir Next", "Segoe UI", Roboto, Helvetica, Arial, sans-serif; --mono:ui-monospace, "SF Mono", Menlo, Consolas, monospace; --max:1320px; --pad:24px; color-scheme:light; }
+[data-theme="dark"] { --bg:#0f1c27; --sf:#172935; --field:#142530; --hover:#1a2d3a; --ink:#eaf2f8; --ink2:#c0d0dc; --mut:#93a8b8; --ln:#263b4a; --ln2:#48606f; --grid:#223745; --ok:#7fb6ff; --bad:#ff8069; --on-bad:#2b0d06; --part:#ecb65a; --fit:#9cc6ff; --fit-bg:#17324d; --focus:#9cc6ff; --warn:#f2d28a; --warn-bg:#3a2f16; color-scheme:dark; }
 
+/* ---------- base ---------- */
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; scroll-padding-top: 84px; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 64px; }
 @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
-body {
-  margin: 0;
-  background: var(--paper);
-  color: var(--ink);
-  font: 16px/1.6 var(--sans);
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
-}
-/* Safety net only. Every rule below keeps its content inside the viewport by itself; this just
-   guarantees that a stray long token can never produce a horizontal scrollbar. */
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+/* Safety net only. Every rule below keeps its content inside the viewport by itself; this just guarantees
+   that a stray long token can never produce a horizontal scrollbar. */
 html, body { overflow-x: clip; }
-h1, h2, h3, p, dl, dd, figure, pre, ul, ol { margin: 0; }
-ul, ol { padding: 0; list-style: none; }
-a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .18em; }
-a:hover { text-decoration-thickness: 2px; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
-code, pre, .num, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-code { font-size: .9em; background: var(--paper-2); padding: .1em .35em; border-radius: 3px; }
+h1, h2, h3, h4, p, dl, dd, ol, ul, pre, figure { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+h1, h2, h3, h4 { text-wrap: balance; }
+code, pre { font-family: var(--mono); font-size: .92em; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-pre code { background: none; padding: 0; font-size: inherit; color: inherit; }
-.na { color: var(--muted); font-family: var(--mono); font-size: .92em; }
-.unit { color: var(--muted); font-size: .8em; font-family: var(--sans); }
-.wrap { max-width: var(--max); margin: 0 auto; padding: 0 40px; }
-.visually-hidden {
-  position: absolute !important; width: 1px; height: 1px; margin: -1px; padding: 0;
-  overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0;
-}
-.skip-link {
-  position: absolute; left: 16px; top: -100px; z-index: 100;
-  background: var(--ink); color: var(--paper); padding: 8px 12px; border-radius: 4px; font-size: 14px;
-}
-.skip-link:focus { top: 12px; color: var(--paper); }
+pre code { font: inherit; }
+a { color: inherit; text-decoration: underline; text-decoration-color: var(--ln2); text-decoration-thickness: 1px; text-underline-offset: .2em; }
+a:hover { text-decoration-color: currentColor; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+[hidden] { display: none !important; }
+button, input, select { font: inherit; color: inherit; margin: 0; }
+button { cursor: pointer; }
+.n { font-variant-numeric: lining-nums tabular-nums; }
+.mut { color: var(--mut); }
+.vh { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip { position: absolute; left: 12px; top: -60px; z-index: 60; padding: 8px 12px; background: var(--ink); color: var(--bg); }
+.skip:focus { top: 8px; }
 
-/* ---------- Badges and tags (the only place verdict colors appear) ---------- */
-.badge {
-  display: inline-flex; align-items: center; gap: 6px;
-  font: 600 11px/1 var(--sans); letter-spacing: .1em; text-transform: uppercase;
-  padding: 5px 8px 4px; border-radius: 3px; border: 1px solid; white-space: nowrap; vertical-align: middle;
-}
-.badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.badge-sm { font-size: 10px; padding: 4px 7px 3px; gap: 5px; }
-.badge-pass { color: var(--pass); background: var(--pass-tint); border-color: var(--pass-rule); }
-.badge-partial { color: var(--partial); background: var(--partial-tint); border-color: var(--partial-rule); }
-.badge-fail { color: var(--fail); background: var(--fail-tint); border-color: var(--fail-rule); }
-.tag {
-  display: inline-block; font: 500 10.5px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase;
-  color: var(--ink-2); border: 1px solid var(--rule); border-radius: 3px; padding: 4px 6px 3px;
-  background: var(--paper); white-space: nowrap; vertical-align: middle;
-}
+/* ---------- controls ---------- */
+.f { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.fl { font-size: 12px; line-height: 1.2; color: var(--mut); white-space: nowrap; }
+.seg { display: inline-flex; border: 1px solid var(--ln2); background: var(--field); overflow: hidden; }
+.seg button { height: 30px; padding: 0 10px; border: 0; border-left: 1px solid var(--ln); background: none; color: var(--ink2); font-size: 13px; line-height: 1; white-space: nowrap; }
+.seg button:first-child { border-left: 0; }
+.seg button:hover { color: var(--ink); background: var(--hover); }
+.seg button[aria-pressed="true"], .seg button[aria-pressed="true"]:hover { background: var(--ink); color: var(--bg); }
+.seg button:disabled { color: var(--mut); cursor: default; }
+.seg button:focus-visible { outline-offset: -3px; }
+.inp { height: 32px; width: 100%; min-width: 0; padding: 0 10px; border: 1px solid var(--ln2); background: var(--field); font-size: 13px; }
+.inp::placeholder { color: var(--mut); opacity: 1; }
+select.inp { padding-right: 6px; cursor: pointer; }
+.btn { height: 30px; padding: 0 12px; border: 1px solid var(--ln2); background: var(--field); color: var(--ink); font-size: 13px; line-height: 1; white-space: nowrap; }
+.btn:hover { border-color: var(--ink); }
+.lk { padding: 0; border: 0; background: none; text-decoration: underline; text-underline-offset: .2em; }
 
-/* ---------- Header ---------- */
-.site-header {
-  position: sticky; top: 0; z-index: 20;
-  background: var(--paper); border-top: 3px solid var(--ink); border-bottom: 1px solid var(--rule);
-}
-.header-inner {
-  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
-  gap: 6px 24px; padding-top: 12px; padding-bottom: 12px;
-}
-.wordmark { font-family: var(--serif); font-size: 20px; font-weight: 600; letter-spacing: -.01em; color: var(--ink); text-decoration: none; }
-.wordmark:hover { color: var(--accent); }
-.site-nav { display: flex; flex-wrap: wrap; gap: 2px 20px; font-size: 13.5px; font-weight: 500; }
-.site-nav a { color: var(--ink-2); text-decoration: none; padding: 2px 0; }
-.site-nav a:hover { color: var(--accent); text-decoration: underline; }
+/* ---------- page frame ---------- */
+.wrap { max-width: var(--max); margin: 0 auto; padding: 0 var(--pad); }
+.top { border-bottom: 2px solid var(--ink); }
+.top .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; min-height: 44px; padding-top: 6px; padding-bottom: 6px; }
+.wm { font: 700 20px var(--cond); text-decoration: none; white-space: nowrap; margin-right: auto; }
+.top nav { display: flex; flex-wrap: wrap; gap: 2px 20px; font-size: 14px; }
+.top nav a { color: var(--ink2); text-decoration: none; }
+.top nav a:hover { color: var(--ink); text-decoration: underline; }
+#theme { min-width: 62px; }
+#theme .t-l::before { content: "Dark"; }
+[data-theme="dark"] #theme .t-l::before { content: "Light"; }
+html:not(.js) #theme { display: none; }
 
-/* ---------- Typography ---------- */
-.eyebrow {
-  font-size: 11.5px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase;
-  color: var(--muted); margin: 0 0 12px;
-}
-.eyebrow time { color: var(--ink-2); white-space: nowrap; }
-.section h2, .section-leaderboard h2 { font-family: var(--serif); font-size: 30px; font-weight: 500; letter-spacing: -.01em; line-height: 1.15; }
-.section-lede { color: var(--ink-2); max-width: 70ch; margin-top: 14px; font-size: 16.5px; }
+/* ---------- hero ---------- */
+.hero .wrap { display: grid; grid-template-columns: minmax(0, 440px) minmax(0, 1fr); gap: 20px 44px; padding-top: 10px; padding-bottom: 10px; }
+h1 { font: 700 52px/.95 var(--cond); letter-spacing: -.01em; }
+.h-k { display: block; margin-bottom: 8px; font: 600 11px/1.2 var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--mut); }
+.say > p { margin-top: 12px; line-height: 1.45; color: var(--ink2); }
+.held { margin-top: 12px; border-top: 1px solid var(--ink); font-size: 13px; }
+.held > div { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; padding: 2px 0; border-bottom: 1px solid var(--ln); }
+.held dt { color: var(--mut); }
+.held dd { overflow-wrap: anywhere; }
 
-/* ---------- Hero ---------- */
-.hero { padding: 60px 0 44px; }
-.hero h1 {
-  font-family: var(--serif); font-weight: 400; font-size: clamp(32px, 4.2vw, 50px);
-  line-height: 1.1; letter-spacing: -.015em; max-width: 20em; margin-bottom: 20px;
-}
-.hero h1 code { font-size: .72em; color: var(--accent); background: none; padding: 0; letter-spacing: -.01em; font-weight: 500; }
-.lede { font-size: 19px; line-height: 1.55; color: var(--ink-2); max-width: 64ch; margin-bottom: 40px; }
-.stats { display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1px solid var(--ink); border-bottom: 1px solid var(--rule); }
-.stat { padding: 16px 20px 14px 0; min-width: 0; }
-.stat + .stat { border-left: 1px solid var(--rule); padding-left: 20px; }
-.stat dt { display: flex; align-items: center; min-height: 22px; font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
-.stat dd { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 32px; line-height: 1; font-weight: 500; }
+/* ---------- scatter plot ---------- */
+.plot { margin: 0; display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--ln2); padding: 10px 14px 8px; }
+.plot figcaption { font-weight: 600; font-size: 14px; }
+.pl { --xmax: var(--x-desk); position: relative; flex: 1; min-height: 205px; margin-top: 6px; padding: 0 0 38px 66px; display: flex; }
+.area { position: relative; flex: 1; min-width: 0; border-left: 1px solid var(--ink); border-bottom: 1px solid var(--ink); background-image: linear-gradient(to right, var(--grid) 1px, transparent 1px), linear-gradient(to bottom, var(--grid) 1px, transparent 1px); background-size: calc(100% * 10 / var(--xmax)) 100%, 100% 12.5%; }
+.yl { position: absolute; left: 0; font-size: 12.5px; line-height: 16px; color: var(--mut); }
+.y1 { top: 20px; }
+.y0 { bottom: 58px; }
+.xs { position: absolute; left: 66px; right: 0; bottom: 0; height: 36px; font-size: 12.5px; color: var(--mut); }
+.xs span { position: absolute; top: 3px; left: calc(100% * var(--v) / var(--xmax)); transform: translateX(-50%); font-variant-numeric: tabular-nums; }
+.xs em { position: absolute; left: 0; bottom: 0; font-style: normal; }
+.pt { position: absolute; left: calc(100% * var(--v) / var(--xmax)); width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: var(--ok); }
+.pt.no { border-radius: 0; transform: rotate(45deg); background: var(--bad); }
+.lbl { position: absolute; left: calc(100% * var(--v) / var(--xmax)); font-size: 13px; line-height: 1.3; white-space: nowrap; background: var(--bg); }
+.lbl b { display: block; font: 700 19px/1.15 var(--cond); }
+.lbl.le { transform: translate(-100%, -50%); text-align: right; padding-right: 16px; }
+.lbl.be { transform: translate(-60%, 12px); }
+.lbl.no { color: var(--bad); }
+.lbl.no b { font-size: 30px; line-height: 1; }
+.drop { position: absolute; left: calc(100% * var(--v) / var(--xmax)); width: 0; border-left: 2px dashed var(--ink); }
+.same { position: absolute; left: calc(100% * var(--v) / var(--xmax)); transform: translate(-100%, -50%); padding: 2px 14px 2px 0; font-size: 13px; color: var(--ink2); text-align: right; white-space: nowrap; background: var(--bg); }
+.none { position: absolute; inset: 0; display: grid; place-items: center; color: var(--mut); }
 
-/* ---------- Failure diagnostic callout ---------- */
-.callout { padding: 0 0 8px; }
-.callout-box { background: #fff; border: 1px solid var(--rule); border-left: 4px solid var(--ink); padding: 28px 32px 28px 28px; min-width: 0; max-width: 100%; }
-.callout-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 10px; }
-.callout-head .eyebrow { margin: 0; }
-.callout h2 { font-family: var(--serif); font-size: 25px; font-weight: 500; line-height: 1.25; letter-spacing: -.01em; margin-bottom: 22px; max-width: 40em; min-width: 0; overflow-wrap: break-word; }
-.callout h2 code { font-size: .78em; background: none; padding: 0; font-weight: 500; overflow-wrap: anywhere; }
-.callout-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 24px 40px; }
-/* Grid items may shrink below their min-content and never exceed the card, so a long unbreakable
-   token wraps inside its own box instead of widening the grid item or the page. */
-.callout-grid > * { min-width: 0; max-width: 100%; }
-.callout .label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; min-width: 0; max-width: 100%; }
-.callout .label code { font-size: 10.5px; letter-spacing: .04em; text-transform: none; overflow-wrap: anywhere; }
-.callout .case-line { margin-top: 10px; font-size: 13px; color: var(--muted); }
-.callout .case-line code { background: none; padding: 0; font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
-.callout pre.raw, td pre.raw { background: var(--paper-2); border: 1px solid var(--rule); padding: 14px 16px; font-size: 13px; line-height: 1.55; color: var(--ink); overflow-wrap: anywhere; word-break: break-word; min-width: 0; max-width: 100%; }
-.callout .diag { color: var(--ink-2); font-size: 15px; }
-.callout .note { color: var(--ink-2); }
-.mini { width: 100%; border-collapse: collapse; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); margin-bottom: 16px; }
-.mini th, .mini td { text-align: left; padding: 10px 12px 10px 0; vertical-align: top; border-bottom: 1px solid var(--rule); font-size: 14px; overflow-wrap: anywhere; }
-.mini tbody tr:last-child th, .mini tbody tr:last-child td { border-bottom: 0; }
-.mini thead th { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
-.mini tbody th { font-weight: 500; }
-/* Fixed badge width so the FAIL / PASS descriptions start at the same x in both rows. */
-.mini .badge, .mini td .na { display: inline-flex; align-items: center; min-width: 68px; justify-content: center; text-align: center; }
-.callout-link { margin-top: 14px; font-size: 14px; }
+/* ---------- leaderboard ---------- */
+#leaderboard { border-top: 1px solid var(--ln); }
+#leaderboard .wrap { padding-top: 0; padding-bottom: 52px; }
+.bar { display: flex; align-items: flex-end; gap: 14px; padding-top: 6px; }
+.more { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; min-width: 0; }
+.f-search { flex: 1 1 160px; max-width: 520px; }
+.f-engine { width: 132px; }
+.more-b { display: none; }
+.st { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 2px 0; font-size: 13px; color: var(--mut); min-height: 19.5px; }
+.r { text-align: right; }
+.hd, .row { gap: 0 14px; }
+.hd { display: grid; align-items: end; padding: 4px 0 6px; font-size: 12px; line-height: 1.3; color: var(--mut); border-bottom: 1px solid var(--ink); }
+.rig { display: flex; flex-wrap: wrap; gap: 0 14px; align-items: baseline; margin: 0; padding: 4px 10px; background: var(--ink); color: var(--bg); font-size: 13px; }
+.rig b { font: 700 16px/1.3 var(--cond); }
+.rig-empty { margin: 0; padding: 14px 10px; border-bottom: 1px solid var(--ln2); color: var(--mut); }
+[data-rec] { border-bottom: 1px solid var(--ln2); color: var(--ink); }
+.row:hover { background: var(--hover); }
+[data-rec].fits { background: var(--fit-bg); }
+.sp1 { display: grid; grid-template-columns: 50px minmax(0, 1fr); gap: 8px; align-items: center; }
+.sp1 .n { font: 700 21px/1.2 var(--cond); }
+.trk { height: 12px; background: var(--sf); }
+.trk i { display: block; height: 100%; background: var(--ink); }
+.pb { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; align-items: center; justify-content: start; }
+.pb .pips i { flex: 1 1 0; height: 16px; background: var(--ok); }
+.pb .pips .off { background: repeating-linear-gradient(135deg, var(--bad) 0 2px, transparent 2px 5px); border: 1.5px solid var(--bad); }
+.pw { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 5px; min-width: 0; }
+.vd { font: 700 17px/1.2 var(--cond); color: var(--ok); }
+.vd-fail { padding: 1px 7px; background: var(--bad); color: var(--on-bad); }
+.vd-partial { color: var(--part); }
+.pc { font-size: 13px; color: var(--ink2); white-space: nowrap; }
+.cn .n { font: 600 18px/1.2 var(--cond); }
+.row .cn small { display: none; }
+[data-fit] { display: block; font-size: 12px; font-weight: 600; color: var(--fit); }
+[data-fit]:empty { display: none; }
+.nofit [data-fit] { font-weight: 400; color: var(--mut); }
+.nofit .nm { font-weight: 500; }
+.pips { display: flex; gap: 2px; }
+.pips i { flex: none; width: 6px; height: 10px; background: var(--ink); }
+.row { display: grid; align-items: center; }
+.k { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.c { position: relative; min-width: 0; }
+.cn { white-space: nowrap; }
+.c small { font-size: 12px; color: var(--mut); }
+.sub2 { display: block; font-size: 13px; line-height: 1.4; color: var(--mut); overflow-wrap: break-word; }
+.nm-h { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.3; }
+.nm { font-weight: 600; line-height: 1.3; text-decoration: none; overflow-wrap: anywhere; }
+a.nm:hover { text-decoration: underline; }
+.eng { overflow-wrap: anywhere; }
 
-/* ---------- Sections ---------- */
-.section { padding: 56px 0; }
-.section-leaderboard { padding-top: 40px; }
-.section-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px 24px; margin-bottom: 20px; }
-.section-note { font-size: 13.5px; color: var(--muted); max-width: 40ch; text-align: right; }
+/* ---------- record parts ---------- */
+.ic { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.chev { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; transition: transform .18s; }
+[data-open] .chev { transform: rotate(180deg); }
+.tg { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 28px; height: 28px; padding: 0; border: 0; background: none; color: var(--mut); }
+.tg-t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.tg:hover { color: var(--ink); background: var(--hover); }
+[data-hit] { cursor: pointer; }
+.slide { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows .22s ease-out, visibility .22s; }
+[data-open] > .slide { grid-template-rows: 1fr; visibility: visible; }
+.slide > div { min-height: 0; min-width: 0; overflow: hidden; }
+.nofit { --ink: var(--mut); --ink2: var(--mut); }
+.det { display: grid; min-width: 0; cursor: auto; font-size: 14px; }
+.det > * { min-width: 0; }
+.det-h { font: 700 18px/1.2 var(--cond); padding-bottom: 5px; border-bottom: 2px solid var(--ink); margin-bottom: 8px; }
+.det h3.det-h + .met, .det h3.det-h + .probes { margin-top: -8px; }
+.det p { color: var(--ink2); max-width: 70ch; }
+.det .cap, .det .pn { font-size: 13px; color: var(--mut); margin-top: 8px; }
+.probes li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 1px 9px; align-items: center; }
+.probes .ok .ic { color: var(--ok); }
+.probes .bad .ic, .probes .bad code { color: var(--bad); }
+.probes code { font-size: 13px; overflow-wrap: anywhere; }
+.probes .note { grid-column: 2 / -1; font-size: 13px; line-height: 1.4; color: var(--mut); }
+.lat { font-size: 12.5px; color: var(--mut); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lb { display: none; }
+.tk { white-space: nowrap; }
+.tk.long { white-space: normal; overflow-wrap: break-word; }
+.sp { color: var(--mut); }
+.need { color: var(--ink); border-bottom: 2px solid var(--ink); }
+.gap { display: inline-block; white-space: nowrap; user-select: none; font-family: var(--sans); font-size: .82em; font-weight: 600; line-height: 1.35; padding: 0 .5em; margin: 0 .25em; color: var(--bad); border: 1.5px dashed var(--bad); }
+.dl { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px; padding: 9px 12px; line-height: 1.75; }
+.dl + .dl { border-top: 1px solid var(--ln); }
+.dl code { font-size: 13px; }
+.dk { font-size: 13px; color: var(--mut); }
+.got .dk { color: var(--bad); font-weight: 600; }
+.diff { margin-top: 12px; border: 1px solid var(--ink); }
+.set { margin-top: 14px; }
+.set > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px 14px; padding: 7px 0; border-top: 1px solid var(--ln); }
+.set dt code { white-space: nowrap; font-size: 13px; }
+.set .bad dd b, .set .bad dd code { color: var(--bad); }
+.met dt { color: var(--mut); }
+.met > div { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-bottom: 1px solid var(--ln); }
+.met .n { font-weight: 600; }
+.met small { font-size: 12px; color: var(--mut); }
+.wide { grid-column: 1 / -1; }
+.spec { columns: 2; column-gap: 36px; padding-top: 10px; border-top: 1px solid var(--ln2); font-size: 13px; }
+.spec > div { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 10px; padding: 5px 0; break-inside: avoid; }
+.spec dt { color: var(--mut); }
+.spec dd { overflow-wrap: anywhere; min-width: 0; }
+.links { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 16px; }
+.links a { font-weight: 600; }
+.case-x { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.empty { padding: 44px 16px; text-align: center; color: var(--ink2); }
+.empty button { margin-top: 12px; }
 
-/* ---------- Filters ---------- */
-.filters { display: none; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: 16px 0 14px; margin-bottom: 22px; }
-html.js .filters { display: block; }
-.filter-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px 28px; }
-.filter-row + .filter-row { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--rule); align-items: center; }
-.filter-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.filter-grow { flex: 1 1 220px; }
-.filter-label { display: block; font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
-.pill-row { display: flex; flex-wrap: wrap; gap: 6px; }
-.pill {
-  font: 500 13px/1 var(--sans); height: 34px; padding: 0 13px; border-radius: 999px;
-  border: 1px solid var(--rule); background: #fff; color: var(--ink-2); cursor: pointer;
-}
-.pill:hover { border-color: var(--ink-2); color: var(--ink); }
-.pill[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
-.pill:disabled { color: var(--muted); border-style: dashed; background: transparent; cursor: default; }
-.select, .search {
-  font: 14px/1 var(--sans); height: 34px; border: 1px solid var(--rule); border-radius: 6px;
-  background-color: #fff; color: var(--ink); margin: 0;
-}
-.select {
-  -webkit-appearance: none; appearance: none; padding: 0 32px 0 12px; cursor: pointer;
-  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5l3.5 3.5 3.5-3.5' fill='none' stroke='%235b6069' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
-  background-repeat: no-repeat; background-position: right 11px center;
-}
-.search { padding: 0 12px; width: 100%; max-width: 320px; }
-.search::placeholder { color: var(--muted); opacity: 1; }
-.segmented { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; background: #fff; overflow: hidden; }
-.seg { font: 500 13px/1 var(--sans); height: 32px; padding: 0 12px; border: 0; border-left: 1px solid var(--rule); background: transparent; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
-.seg:first-child { border-left: 0; }
-.seg:hover { color: var(--ink); background: var(--paper-2); }
-.seg[aria-pressed="true"] { background: var(--accent); color: #fff; }
-.fit-status, .filter-status { font-size: 13.5px; color: var(--muted); }
-.filter-status { margin-top: 12px; }
-.link-btn { font: inherit; font-size: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: .18em; }
-.link-btn:hover { text-decoration-thickness: 2px; }
+/* ---------- methodology ---------- */
+.m-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px 56px; }
+.m-intro > p { margin-top: 12px; color: var(--ink2); max-width: 64ch; }
+.rules { margin-top: 20px; }
+.rules > div { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 14px; padding: 10px 0; border-top: 1px solid var(--ln); font-size: 14px; }
+.rules dt { font-weight: 600; }
+.rules dd { color: var(--ink2); }
+.cli-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.m-cli pre { padding: 16px; font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: break-word; background: var(--sf); border: 1px solid var(--ln); }
+.m-h { margin: 40px 0 10px; }
+.cases li { display: grid; grid-template-columns: 24px 216px 92px minmax(0, 1fr); gap: 4px 14px; padding: 9px 0; border-top: 1px solid var(--ln); font-size: 14px; }
+.c-n, .c-c { color: var(--mut); font-variant-numeric: tabular-nums; }
+.c-w { color: var(--ink2); }
+.honesty { margin-top: 32px; padding: 16px; border: 1px solid var(--ln2); background: var(--sf); max-width: 84ch; }
+.honesty h3 { font: 700 18px/1.2 var(--cond); margin-bottom: 8px; }
+.honesty li { position: relative; padding: 6px 0 6px 18px; color: var(--ink2); font-size: 14px; }
+.honesty li::before { content: ""; position: absolute; left: 2px; top: 14px; width: 6px; height: 6px; background: var(--ink); }
+#methodology { border-top: 2px solid var(--ink); }
+#methodology .wrap { padding-top: 36px; padding-bottom: 48px; }
+#methodology h2 { font: 700 34px/1.1 var(--cond); }
+#methodology h3 { font: 700 20px/1.2 var(--cond); }
 
-/* ---------- Leaderboard table ---------- */
-#leaderboard-table { width: 100%; border-collapse: collapse; border-top: 2px solid var(--ink); border-bottom: 2px solid var(--ink); }
-#leaderboard-table thead th {
-  text-align: left; vertical-align: bottom; padding: 12px 14px 10px 0;
-  font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--muted);
-  border-bottom: 1px solid var(--ink);
-}
-#leaderboard-table thead th code { font-size: 10.5px; background: none; padding: 0; letter-spacing: .06em; }
-#leaderboard-table thead th.col-pair { white-space: nowrap; }
-#leaderboard-table thead th.col-num, #leaderboard-table td.cell-num { text-align: right; }
-#leaderboard-table thead th.col-actions { padding-right: 0; text-align: right; }
-#leaderboard-table thead th.col-model { width: 22%; }
-#leaderboard-table thead th.col-engine { width: 14%; }
-#leaderboard-table thead th.col-hw { width: 15%; }
-#leaderboard-table thead th.col-verdict { width: 12%; }
-#leaderboard-table thead th.col-coding { width: 7%; }
-#leaderboard-table thead th.col-pair { width: 10%; }
-#leaderboard-table thead th.col-hmean { width: 7%; }
-#leaderboard-table thead th.col-actions { width: 13%; }
-#leaderboard-table tbody tr.row-main td { padding: 18px 14px 18px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
-#leaderboard-table tbody.is-last tr.row-main td { border-bottom: 0; }
-#leaderboard-table tbody tr.row-main td.cell-actions { padding-right: 0; }
-#leaderboard-table tbody.model:hover tr.row-main td { background: var(--paper-2); }
-.model-name { display: inline; font-weight: 600; font-size: 15px; line-height: 1.35; color: var(--ink); text-decoration: underline; text-decoration-color: var(--rule); }
-.model-name:hover { color: var(--accent); text-decoration-color: currentColor; }
-.cell-model .tag { margin-top: 8px; }
-.model-id { display: block; margin-top: 5px; font-family: var(--mono); font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
-.engine, .quant, .hw, .ram { display: block; }
-.quant { color: var(--muted); font-size: 13.5px; margin-top: 2px; overflow-wrap: anywhere; }
-.hw { font-size: 14px; }
-.ram { margin-top: 4px; font-size: 14px; }
-.fit-chip { display: inline-block; margin-left: 8px; font: 600 10px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--accent); background: var(--accent-tint); border: 1px solid var(--accent-rule); border-radius: 3px; padding: 3px 5px 2px; vertical-align: middle; }
-.probes { display: block; margin-top: 7px; font-size: 12.5px; color: var(--muted); }
-.pair > span { display: block; white-space: nowrap; }
-.pair .unit { display: inline; }
-.cell-num { white-space: nowrap; }
-.cell-num .num { font-size: 15px; }
-.cell-key .num { font-weight: 600; font-size: 16px; }
-.cell-actions { white-space: nowrap; text-align: right; }
-.expand {
-  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px;
-  font: 500 12.5px/1 var(--sans); color: var(--ink-2); background: #fff; border: 1px solid var(--rule); border-radius: 4px; cursor: pointer;
-}
-.expand:hover { border-color: var(--ink-2); color: var(--ink); }
-.chev { width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg) translate(-1px, -1px); transition: transform .15s; }
-.expand[aria-expanded="true"] .chev { transform: rotate(-135deg) translate(-1px, -1px); }
-.detail-link { margin-left: 12px; font-size: 12.5px; font-weight: 500; }
-html:not(.js) .expand, html:not(.js) .copy { display: none; }
-tr.row-detail td { padding: 0 0 20px; border-bottom: 1px solid var(--rule); }
-tbody.is-last tr.row-detail td { border-bottom: 0; }
-.row-detail-inner { background: var(--paper-2); border: 1px solid var(--rule); padding: 18px 20px; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 20px 32px; }
-.row-detail h3 { font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
-.row-detail p { font-size: 14px; color: var(--ink-2); }
-.row-meta { margin-top: 8px; font-size: 13px; color: var(--muted) !important; }
-.case-list { display: grid; gap: 5px; font-size: 13.5px; }
-.case-list li { display: grid; grid-template-columns: 10px auto 1fr; gap: 8px; align-items: baseline; color: var(--ink-2); }
-.case-list code { background: #fff; font-size: 12px; overflow-wrap: anywhere; }
-.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--pass); }
-li.fail .dot { background: var(--fail); }
-.case-note, .case-extra { color: var(--muted); }
-.case-extra { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
-.row-more { margin-top: 14px; font-size: 13.5px; }
-tr.row-main.fits td { background: var(--accent-tint); }
-tr.row-main.fits td.cell-model { box-shadow: inset 3px 0 0 var(--accent); }
-tr.row-main.no-fit td { color: var(--muted); }
-tr.row-main.no-fit td .model-name, tr.row-main.no-fit td .num, tr.row-main.no-fit td .hw, tr.row-main.no-fit td .engine { color: var(--muted); }
-tr.row-main.no-fit td .badge { opacity: .55; }
-tr.row-main.no-fit td .fit-chip { display: none; }
-.empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 14.5px; background: var(--paper-2); }
+/* ---------- footer ---------- */
+#footer { border-top: 2px solid var(--ink); font-size: 13px; color: var(--mut); }
+#footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; padding-top: 20px; padding-bottom: 76px; }
+.f-l { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+#footer .wrap > p { max-width: 64ch; }
 
-/* ---------- Methodology ---------- */
-.section-methodology { border-top: 1px solid var(--rule); }
-.rules { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px 40px; margin: 32px 0 40px; }
-.rules h3, .cmd-head h3, .cases-title { font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
-.rules p { font-size: 14.5px; color: var(--ink-2); }
-.cmd-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.cmd { background: var(--paper-2); border: 1px solid var(--rule); margin-bottom: 36px; }
-.cmd pre { padding: 16px 18px; font-size: 12.5px; line-height: 1.65; }
-.copy {
-  font: 500 12.5px/1 var(--sans); height: 28px; padding: 0 10px; border: 1px solid var(--rule); border-radius: 4px;
-  background: #fff; color: var(--ink-2); cursor: pointer;
-}
-.copy:hover { border-color: var(--ink-2); color: var(--ink); }
-.cases, .cases-detail { width: 100%; border-collapse: collapse; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); margin-bottom: 36px; }
-.cases th, .cases-detail th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); padding: 10px 14px 8px 0; border-bottom: 1px solid var(--ink); vertical-align: bottom; }
-.cases td, .cases-detail td { padding: 11px 14px 11px 0; border-bottom: 1px solid var(--rule); vertical-align: top; font-size: 14px; color: var(--ink-2); }
-.cases tr:last-child td, .cases-detail tr:last-child td { border-bottom: 0; }
-.cases .cell-n { width: 36px; color: var(--muted); }
-.cases .cell-case { white-space: nowrap; }
-.cases .cell-case code { background: none; padding: 0; color: var(--ink); font-size: 13px; }
-.cases-detail .cell-case code { background: none; padding: 0; color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
-.cases-detail th.col-num, .cases-detail td.cell-result { text-align: left; }
-.cases-detail td.cell-result { white-space: nowrap; }
-.modes { display: grid; gap: 8px; font-size: 14.5px; color: var(--ink-2); max-width: 80ch; margin-bottom: 14px; }
-.section-methodology > .wrap > p:last-child { font-size: 14.5px; color: var(--ink-2); max-width: 80ch; }
+/* ---------- report page ---------- */
+.rep { padding-top: 18px; padding-bottom: 56px; }
+.crumb { display: flex; flex-wrap: wrap; gap: 8px; font-size: 13px; color: var(--mut); }
+.crumb [aria-current] { overflow-wrap: anywhere; }
+.eyebrow { margin-top: 22px; font-size: 12px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--mut); }
+.rep h1 { margin-top: 10px; font-size: clamp(34px, 4.2vw, 52px); line-height: 1; overflow-wrap: anywhere; }
+.lede { margin-top: 14px; max-width: 72ch; font-size: 16px; line-height: 1.5; color: var(--ink2); }
+.id-line { margin-top: 10px; font-size: 13px; color: var(--mut); }
+.id-line code { overflow-wrap: anywhere; }
+.rep section { margin-top: 34px; }
+.rep h2 { font: 700 24px/1.15 var(--cond); padding-bottom: 6px; border-bottom: 2px solid var(--ink); margin-bottom: 14px; }
+.rep .spec { border-top: 0; padding-top: 0; }
+.sec-note { margin: -4px 0 12px; font-size: 14px; color: var(--mut); max-width: 80ch; }
+.diag { font-size: 16px; line-height: 1.6; color: var(--ink2); max-width: 76ch; }
+.evidence { margin-top: 12px; font-size: 14px; overflow-wrap: anywhere; }
+.tbl { width: 100%; border-collapse: collapse; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); font-size: 14px; }
+.tbl th { text-align: left; font-size: 11.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--mut); padding: 8px 14px 6px 0; border-bottom: 1px solid var(--ink); vertical-align: bottom; }
+.tbl td { padding: 9px 14px 9px 0; border-bottom: 1px solid var(--ln); vertical-align: top; color: var(--ink2); }
+.tbl tr:last-child td { border-bottom: 0; }
+.tbl th.cell-num, .tbl td.cell-num { text-align: right; }
+.tbl td.cell-num .n { font-weight: 600; }
+.tbl td.col-key code { color: var(--mut); font-size: 12px; }
+.tbl td.cell-case code { color: var(--ink); }
+.tbl td.cell-result { white-space: nowrap; }
+td pre.raw { margin-top: 4px; max-width: 420px; }
+pre.raw { background: var(--sf); border: 1px solid var(--ln); padding: 10px 12px; font-size: 13px; line-height: 1.6; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; min-width: 0; max-width: 100%; }
+.pager { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--ln2); font-size: 14px; }
+.pager a { overflow-wrap: anywhere; }
 
-/* ---------- Detail report ---------- */
-.report { padding-top: 22px; padding-bottom: 64px; }
-.breadcrumb ol { display: flex; flex-wrap: wrap; gap: 8px; font-size: 13px; color: var(--muted); }
-.breadcrumb li:first-child::after { content: "/"; margin-left: 8px; color: var(--muted); }
-.breadcrumb li[aria-current] { overflow-wrap: anywhere; }
-.report .eyebrow { margin-top: 28px; }
-.report h1 { font-family: var(--serif); font-size: clamp(30px, 3.6vw, 42px); font-weight: 400; line-height: 1.12; letter-spacing: -.015em; margin-bottom: 14px; }
-.report-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 15px; color: var(--ink-2); margin-bottom: 8px; }
-.model-id-line { font-size: 13px; color: var(--muted); margin-bottom: 26px; }
-.model-id-line code { background: none; padding: 0; color: var(--ink-2); overflow-wrap: anywhere; }
-.meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 32px; border-top: 1px solid var(--ink); }
-.meta > div { padding: 12px 0 12px; border-bottom: 1px solid var(--rule); min-width: 0; }
-.meta dt { font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
-.meta dd { font-size: 14.5px; overflow-wrap: anywhere; }
-.meta .note { color: var(--muted); }
-.report h2 { font-family: var(--serif); font-size: 26px; font-weight: 500; letter-spacing: -.01em; margin: 44px 0 14px; padding-top: 22px; border-top: 1px solid var(--ink); }
-.report h3 { font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin: 22px 0 6px; }
-table.metrics { width: 100%; max-width: 760px; border-collapse: collapse; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); }
-.metrics th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); padding: 10px 14px 8px 0; border-bottom: 1px solid var(--ink); }
-.metrics td { padding: 9px 14px 9px 0; border-bottom: 1px solid var(--rule); font-size: 14.5px; }
-.metrics tr:last-child td { border-bottom: 0; }
-.metrics td.cell-metric .v { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
-.mono-key { font-family: var(--mono); font-size: 12px; color: var(--muted); }
-.metrics th.col-num, .metrics td.cell-num { text-align: right; }
-.metrics td.cell-num .num { font-weight: 600; }
-.metrics td.col-key { white-space: nowrap; }
-.diag-quote { border-left: 3px solid var(--ink); padding: 4px 0 4px 20px; font-size: 17px; line-height: 1.6; max-width: 80ch; }
-.evidence { margin-top: 14px; font-size: 14px; overflow-wrap: anywhere; }
-.source { font-size: 14.5px; color: var(--ink-2); max-width: 80ch; }
-.cases-detail td pre.raw { margin-top: 4px; max-width: 360px; }
-.pager { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--rule); font-size: 14px; }
-
-/* ---------- Footer ---------- */
-.site-footer { border-top: 1px solid var(--ink); padding: 26px 0 48px; font-size: 13.5px; color: var(--muted); }
-.footer-inner { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; }
-.footer-links { display: flex; flex-wrap: wrap; gap: 4px 18px; }
-.footer-links a { color: var(--ink-2); }
-
-/* ---------- Stacked cards (below 960px) ---------- */
-@media (max-width: 959px) {
-  .table-stack { display: block; width: auto; border: 0; }
-  .table-stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .table-stack tbody { display: block; }
-  .table-stack td[data-label]::before {
-    content: attr(data-label); font-size: 10.5px; line-height: 1.5; font-weight: 600; letter-spacing: .08em;
-    text-transform: uppercase; color: var(--muted); padding-top: 3px; overflow-wrap: anywhere; min-width: 0;
-  }
-  /* Stats strip: 3 + 2 once the labels can wrap. */
-  .stats { grid-template-columns: repeat(3, 1fr); }
-  .stat dt { font-size: 10px; letter-spacing: .08em; min-height: 32px; }
-  .stat, .stat + .stat { padding: 12px 12px 12px 0; border-left: 0; }
-  .stat:nth-child(3n+2), .stat:nth-child(3n) { padding-left: 12px; border-left: 1px solid var(--rule); }
-  .stat:nth-child(n+4) { border-top: 1px solid var(--rule); }
-
-  /* Detail-page case table: one card per probe, label column + value column. */
-  .cases-detail tbody tr {
-    display: block; background: #fff; border: 1px solid var(--rule); border-radius: 8px;
-    padding: 4px 16px; margin: 0 0 12px;
-  }
-  .cases-detail tbody td {
-    display: grid; grid-template-columns: minmax(100px, 32%) minmax(0, 1fr); gap: 12px; padding: 10px 0;
-    border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; white-space: normal;
-  }
-  .cases-detail tbody td:last-child { border-bottom: 0; }
-  .cases-detail td pre.raw { max-width: 100%; }
-  .cases-detail td.cell-raw { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .cases-detail td.cell-raw::before { margin-bottom: 6px; }
-  .table-stack td:not([data-label]) .v { grid-column: 1 / -1; }
-  .metrics .col-key { display: none; }
-
-  /* Methodology 12 cases: compact two-row cards (case id + category, then what it catches). */
-  .cases tbody tr {
-    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; align-items: center;
-    padding: 12px 16px; background: #fff; border: 1px solid var(--rule); border-radius: 8px; margin: 0 0 8px;
-  }
-  .cases tbody td { display: block; padding: 0; border: 0; }
-  .cases tbody td.cell-n { display: none; }
-  .cases tbody td[data-label]::before { display: none; }
-  .cases tbody td.cell-catches { grid-column: 1 / -1; }
-  .cases tbody td.cell-catches .v { display: block; }
-  .cases tbody td.cell-cat { justify-self: end; }
-  #leaderboard-table { border: 0; }
-  #leaderboard-table tbody.model {
-    display: block; background: #fff; border: 1px solid var(--rule); border-radius: 8px;
-    padding: 4px 16px 6px; margin: 0 0 12px;
-  }
-  #leaderboard-table tbody.tbody-empty { display: block; }
-  #leaderboard-table tbody tr, #leaderboard-table tbody td { display: block; }
-  #leaderboard-table tbody tr.row-main { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 6px; }
-  #leaderboard-table tbody tr.row-main td {
-    grid-column: 1 / -1; display: grid; grid-template-columns: minmax(112px, 36%) minmax(0, 1fr); gap: 10px; padding: 10px 0;
-    border-bottom: 1px solid var(--rule); vertical-align: top; text-align: left; min-width: 0; white-space: normal;
-  }
-  #leaderboard-table tbody tr.row-main td.cell-num {
-    grid-column: auto; display: block; padding: 12px 6px 10px 10px;
-    border-bottom: 1px solid var(--rule); border-left: 1px solid var(--rule);
-  }
-  #leaderboard-table tbody tr.row-main td:nth-child(5) { border-left: 0; padding-left: 0; }
-  #leaderboard-table tbody tr.row-main td.cell-num::before { display: block; padding-top: 0; margin-bottom: 5px; line-height: 1.35; }
-  #leaderboard-table tbody tr.row-main td.cell-verdict::before {
-    font-family: var(--mono); font-size: 10px; font-weight: 500; letter-spacing: 0; text-transform: none;
-  }
-  #leaderboard-table tbody tr.row-main td.cell-actions { grid-column: 1 / -1; display: flex; gap: 14px; align-items: center; padding: 12px 0 8px; border-bottom: 0; text-align: left; }
-  #leaderboard-table tbody tr.row-detail td { display: block; padding: 0 0 10px; border-bottom: 0; }
-  #leaderboard-table tbody.model.fits { box-shadow: inset 3px 0 0 var(--accent); border-color: var(--accent-rule); }
-  #leaderboard-table tbody tr.row-main.fits td { background: none; }
-  #leaderboard-table tbody tr.row-main.fits td.cell-model { box-shadow: none; }
-  #leaderboard-table tbody.model.no-fit { opacity: .5; }
-  #leaderboard-table tbody tr.row-main.no-fit td { color: inherit; }
-  #leaderboard-table tbody tr.row-main.no-fit td .model-name, #leaderboard-table tbody tr.row-main.no-fit td .num,
-  #leaderboard-table tbody tr.row-main.no-fit td .hw, #leaderboard-table tbody tr.row-main.no-fit td .engine { color: var(--ink); }
-  #leaderboard-table tbody tr.row-main.no-fit td .badge { opacity: 1; }
-  .row-detail-inner { grid-template-columns: minmax(0, 1fr); padding: 16px; }
-  .row-more { margin-top: 12px; }
-  .case-list li { grid-template-columns: 10px minmax(0, 1fr); }
-  .case-list .case-note { grid-column: 2; }
-  .row-meta code { white-space: normal; overflow-wrap: anywhere; }
+/* ---------- wide table layout (1140px and up) ---------- */
+@media (min-width: 1140px) {
+  .hd, .row { grid-template-columns: minmax(0, 1fr) 168px 196px 78px 74px 78px 58px 92px 28px; }
+  .row { padding: 8px 0; }
+  .row, .hd { padding-left: 10px; padding-right: 6px; }
+  .cn { text-align: right; }
+  .det { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px 36px; padding: 14px 10px 24px; border-top: 1px dashed var(--ln2); }
+  /* The column header stays pinned while a long table scrolls: numeric columns never lose their labels. */
+  .hd { position: sticky; top: 0; z-index: 10; background: var(--bg); }
 }
 
+/* ---------- stacked layout (below 1140px) ---------- */
+@media (max-width: 1139px) {
+  .hero .wrap { grid-template-columns: minmax(0, 1fr); }
+  .row { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 14px; align-items: start; padding: 16px 10px; }
+  .c-m, .c-s, .c-v, .c-e, .c-t { grid-column: 1 / -1; }
+  .row .cn small { display: inline; }
+  .k { position: static; display: block; width: auto; height: auto; clip-path: none; font-size: 12px; line-height: 1.4; color: var(--mut); white-space: normal; }
+  .c-m > .k, .c-v > .k, .c-t > .k { display: none; }
+  .hd { display: none; }
+  .bar { flex-wrap: wrap; }
+  .more-b { display: inline-flex; align-items: center; gap: 6px; align-self: flex-end; }
+  .more { display: none; flex: 1 0 100%; }
+  [data-open] > .more { display: flex; }
+  .seg button { height: 38px; }
+  .inp, .btn { height: 40px; }
+  .inp { font-size: 16px; }
+  .tg { width: 100%; height: 40px; border: 1px solid var(--ln2); color: var(--ink2); font-size: 14px; }
+  .tg-t { position: static; width: auto; height: auto; clip-path: none; }
+  .m-top { grid-template-columns: minmax(0, 1fr); }
+  .det { grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 14px 10px 20px; border-top: 1px dashed var(--ln2); }
+}
+
+/* ---------- narrow screens (below 640px) ---------- */
+@media (max-width: 639px) {
+  :root { --pad: 16px; }
+  .top nav { order: 3; flex: 1 0 100%; gap: 2px 16px; }
+  h1 { font-size: 48px; }
+  .hero .wrap { gap: 18px 0; }
+  .more .f { width: 100%; }
+  .seg { display: flex; width: 100%; }
+  .seg button { flex: 1 1 auto; padding: 0 6px; }
+  .set > div { grid-template-columns: minmax(0, 1fr); }
+  .m-cli pre { font-size: 12px; padding: 12px; }
+  .cases li { grid-template-columns: 20px minmax(0, 1fr) auto; }
+  .c-w { grid-column: 2 / -1; }
+  .spec { columns: 1; }
+  .spec > div { grid-template-columns: 108px minmax(0, 1fr); }
+  .row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .held > div { grid-template-columns: 76px minmax(0, 1fr); }
+  .honesty { padding: 12px; }
+  /* Scatter plot. A wider x domain leaves room to the right of the story line. */
+  .plot { padding: 10px 10px 8px; }
+  .pl { --xmax: var(--x-narrow); min-height: 252px; padding-left: 0; margin-top: 26px; }
+  .xs { left: 0; }
+  .y1 { top: -20px; }
+  .y0 { bottom: 0; left: 0; }
+  .xs em { left: auto; right: 0; }
+  .lbl { font-size: 12px; }
+  .lbl b { font-size: 17px; }
+  .lbl.no b { font-size: 26px; }
+  /* Right-hand labels are anchored to the right edge and capped so that, by construction, their box can
+     never cross the dashed line or leave the plot: left edge >= line + 8px.  Long text wraps instead. */
+  .lbl.be { left: auto; right: 6px; transform: translateY(-50%); text-align: right; white-space: normal; overflow-wrap: anywhere; max-width: calc(100% - (100% * var(--line-v, 0) / var(--xmax)) - 14px); }
+  /* Left-hand labels end at their point and can never start left of the plot. */
+  .lbl.le { white-space: normal; overflow-wrap: anywhere; max-width: calc(100% * var(--v) / var(--xmax)); }
+  .same { width: 130px; white-space: normal; }
+}
+
+/* ---------- stacked tables (below 720px) ---------- */
 @media (max-width: 719px) {
-  .wrap { padding: 0 20px; }
-  .header-inner { gap: 4px 16px; }
-  .site-nav { gap: 2px 14px; font-size: 13px; }
-  .hero { padding: 40px 0 32px; }
-  /* Readable headline that can always wrap: the inline code token breaks anywhere as a last resort. */
-  .hero h1 { font-size: clamp(26px, 7.2vw, 34px); overflow-wrap: break-word; max-width: 100%; }
-  .hero h1 code { font-size: .78em; overflow-wrap: anywhere; word-break: break-word; }
-  .lede { font-size: 17px; margin-bottom: 30px; }
-  /* Stats strip: two clean columns, every row divided; an odd last cell (the 5th) spans the full row. */
-  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .stat, .stat + .stat { padding: 12px 12px 12px 0; border-left: 0; }
-  .stat:nth-child(2n) { padding-left: 16px; border-left: 1px solid var(--rule); }
-  .stat:nth-child(n+3) { border-top: 1px solid var(--rule); }
-  .stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
-  .callout-box { padding: 20px 18px 20px 16px; }
-  .callout h2 { font-size: 21px; max-width: 100%; }
-  .callout-grid { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-  .section { padding: 40px 0; }
-  .section h2, .section-leaderboard h2 { font-size: 25px; }
-  .section-note { text-align: left; max-width: none; }
-  .filter-row { gap: 14px 20px; }
-  .filter-row + .filter-row { align-items: flex-start; flex-direction: column; }
-  .segmented { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; }
-  .seg { height: 34px; border-top: 1px solid var(--rule); }
-  .seg:nth-child(3n+1) { border-left: 0; }
-  .seg:nth-child(-n+3) { border-top: 0; }
-  .search { max-width: none; }
-  .rules { grid-template-columns: minmax(0, 1fr); gap: 18px; margin: 24px 0 30px; }
-  .cmd pre { padding: 14px; font-size: 11.5px; }
-  .meta { grid-template-columns: minmax(0, 1fr); }
-  .report h2 { margin-top: 36px; }
-  .stat dd { font-size: 24px; }
-  .diag-quote { font-size: 16px; padding-left: 16px; }
-  .footer-inner { flex-direction: column; }
-  .cases-detail tbody td, #leaderboard-table tbody tr.row-main td { grid-template-columns: minmax(108px, 36%) minmax(0, 1fr); gap: 10px; }
-  .cases-detail tbody td { padding: 8px 0; }
-  .meta > div { padding: 10px 0; }
+  .tbl { display: block; border: 0; }
+  .tbl thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .tbl tbody { display: block; }
+  .tbl tr { display: block; background: var(--field); border: 1px solid var(--ln2); margin: 0 0 10px; padding: 4px 14px 6px; }
+  .tbl td { display: grid; grid-template-columns: minmax(104px, 34%) minmax(0, 1fr); gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--ln); text-align: left; white-space: normal; }
+  .tbl td:last-child { border-bottom: 0; }
+  .tbl td.cell-n { display: none; }
+  .tbl td[data-label]::before { content: attr(data-label); font-size: 11px; line-height: 1.5; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--mut); padding-top: 3px; overflow-wrap: anywhere; min-width: 0; }
+  .tbl td.cell-raw { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .tbl td.cell-raw::before { margin-bottom: 6px; }
+  .tbl .col-key { display: none; }
   .pager { flex-direction: column; }
+  .rep h1 { overflow-wrap: anywhere; }
 }
 
-/* ---------- Hidden-state rules (last, so they win the cascade) ---------- */
-#leaderboard-table tr[hidden], tr.row-detail[hidden], .filters [hidden], .fit-chip[hidden] { display: none; }
-html:not(.js) #leaderboard-table tr.row-detail[hidden] { display: table-row; }
-@media (max-width: 959px) {
-  html:not(.js) #leaderboard-table tr.row-detail[hidden] { display: block; }
-  #leaderboard-table tr[hidden] { display: none; }
-}
+@media (prefers-reduced-motion: reduce) { .slide, .chev { transition: none; } }
+
+/* ---------- without JavaScript everything is readable: panels open, controls hidden ---------- */
+html:not(.js) .bar, html:not(.js) .st, html:not(.js) [data-toggle], html:not(.js) .lb { display: none; }
+html:not(.js) .slide { grid-template-rows: 1fr; visibility: visible; }
 """
 
-APP_JS = r"""/* Local Tool Bench: progressive enhancement for the leaderboard.
-   Vanilla JS, no dependencies. The page is fully readable without this file. */
+APP_JS = r"""/* Local Tool Bench: progressive enhancement for the leaderboard and the report pages.
+   Vanilla JS, no dependencies. Every page is complete without this file. */
 (function () {
   "use strict";
 
   var doc = document;
-  var table = doc.getElementById("leaderboard-table");
-  if (!table) { return; }
-
+  var root = doc.documentElement;
+  var THEME_KEY = "ltb-theme";
   var FIT_RATIO = 0.78;
-  var state = { platform: "all", verdict: "all", engine: "", query: "", ram: 0 };
-  var rows = toArray(table.querySelectorAll("tbody tr.row-main[data-slug]"));
 
-  function toArray(list) { return Array.prototype.slice.call(list); }
-  function matches(el, selector) { return !!(el && el.matches && el.matches(selector)); }
-  function closest(el, selector) {
-    while (el && el.nodeType === 1) {
-      if (matches(el, selector)) { return el; }
-      el = el.parentNode;
-    }
-    return null;
-  }
-  function detailOf(row) {
-    var next = row.nextElementSibling;
-    return matches(next, "tr.row-detail") ? next : null;
+  function $(selector, scope) { return (scope || doc).querySelector(selector); }
+  function $$(selector, scope) { return Array.prototype.slice.call((scope || doc).querySelectorAll(selector)); }
+  function storedTheme() {
+    try { return window.localStorage.getItem(THEME_KEY); } catch (err) { return null; }
   }
 
-  /* ----- filters ----- */
-  function syncPills(group, attr, value) {
-    if (!group) { return; }
-    toArray(group.querySelectorAll("[" + attr + "]")).forEach(function (btn) {
-      btn.setAttribute("aria-pressed", btn.getAttribute(attr) === value ? "true" : "false");
-    });
-  }
-
-  function isFiltered() {
-    return state.platform !== "all" || state.verdict !== "all" || !!state.engine || !!state.query.trim();
-  }
-
-  function updateStatus(shown) {
-    var status = doc.getElementById("filter-status");
-    if (status) {
-      status.textContent = shown === rows.length
-        ? "Showing all " + rows.length + " model" + (rows.length === 1 ? "" : "s")
-        : "Showing " + shown + " of " + rows.length + " models";
-    }
-    toArray(doc.querySelectorAll(".reset-filters")).forEach(function (btn) { btn.hidden = !isFiltered(); });
-    var empty = doc.getElementById("empty-state");
-    if (empty && rows.length) { empty.hidden = shown !== 0; }
-  }
-
-  function applyFit() {
-    var limit = state.ram > 0 ? state.ram * FIT_RATIO : 0;
-    var fit = 0;
-    var known = 0;
-    rows.forEach(function (row) {
-      var ram = parseFloat(row.getAttribute("data-ram"));
-      var has = !isNaN(ram);
-      var visible = !row.hidden;
-      var fits = state.ram === 0 || (has && ram <= limit);
-      row.classList.toggle("fits", state.ram > 0 && fits);
-      row.classList.toggle("no-fit", state.ram > 0 && has && !fits);
-      // Mirror onto the card wrapper so stacked cards (mobile) tint as a whole.
-      if (matches(row.parentNode, "tbody.model")) {
-        row.parentNode.classList.toggle("fits", state.ram > 0 && fits);
-        row.parentNode.classList.toggle("no-fit", state.ram > 0 && has && !fits);
-      }
-      toArray(row.querySelectorAll(".fit-chip")).forEach(function (chip) {
-        chip.hidden = !(state.ram > 0 && fits);
-      });
-      if (visible && has) { known += 1; }
-      if (visible && state.ram > 0 && fits) { fit += 1; }
-    });
-    var status = doc.getElementById("fit-status");
-    if (status) {
-      status.textContent = state.ram === 0
-        ? (rows.length ? "Pick a RAM size to highlight the models that fit and run." : "")
-        : fit + " of " + known + " model" + (known === 1 ? "" : "s") + (fit === 1 ? " fits" : " fit") + " in " + state.ram +
-          " GB (ram_gib <= " + limit.toFixed(2) + ")";
-    }
-  }
-
-  function apply() {
-    var query = state.query.trim().toLowerCase();
-    var shown = 0;
-    rows.forEach(function (row) {
-      var ok = true;
-      if (state.platform !== "all" && row.getAttribute("data-platform") !== state.platform) { ok = false; }
-      if (state.verdict !== "all" && row.getAttribute("data-verdict") !== state.verdict) { ok = false; }
-      if (state.engine && row.getAttribute("data-engine") !== state.engine) { ok = false; }
-      if (query && (row.getAttribute("data-search") || "").indexOf(query) === -1) { ok = false; }
-      row.hidden = !ok;
-      if (!ok) {
-        var detail = detailOf(row);
-        if (detail) { detail.hidden = true; }
-        var btn = row.querySelector("button.expand");
-        if (btn) { setExpand(btn, false); }
-      }
-      if (ok) { shown += 1; }
-    });
-    updateStatus(shown);
-    applyFit();
-  }
-
-  function reset() {
-    state = { platform: "all", verdict: "all", engine: "", query: "", ram: 0 };
-    syncPills(doc.getElementById("platform-pills"), "data-platform", "all");
-    syncPills(doc.getElementById("verdict-pills"), "data-verdict", "all");
-    syncPills(doc.getElementById("ram-pills"), "data-ram", "0");
-    var engine = doc.getElementById("engine");
-    if (engine) { engine.value = ""; }
-    var search = doc.getElementById("search");
-    if (search) { search.value = ""; }
-    apply();
-  }
-
-  function wirePillGroup(id, attr, onPick) {
-    var group = doc.getElementById(id);
-    if (!group) { return; }
-    group.addEventListener("click", function (ev) {
-      var btn = closest(ev.target, "[" + attr + "]");
-      if (!btn || btn.disabled) { return; }
-      onPick(btn.getAttribute(attr));
-      syncPills(group, attr, btn.getAttribute(attr));
-      apply();
-    });
-  }
-  wirePillGroup("platform-pills", "data-platform", function (value) { state.platform = value; });
-  wirePillGroup("verdict-pills", "data-verdict", function (value) { state.verdict = value; });
-  wirePillGroup("ram-pills", "data-ram", function (value) { state.ram = parseFloat(value) || 0; });
-
-  var engineSelect = doc.getElementById("engine");
-  if (engineSelect) {
-    engineSelect.addEventListener("change", function () { state.engine = engineSelect.value; apply(); });
-  }
-  var searchInput = doc.getElementById("search");
-  if (searchInput) {
-    searchInput.addEventListener("input", function () { state.query = searchInput.value; apply(); });
-  }
-  toArray(doc.querySelectorAll(".reset-filters")).forEach(function (btn) {
-    btn.addEventListener("click", reset);
-  });
-
-  /* ----- expand / collapse ----- */
-  function setExpand(btn, open) {
-    btn.setAttribute("aria-expanded", open ? "true" : "false");
-    var label = btn.querySelector(".expand-label");
-    if (label) { label.textContent = open ? "Collapse" : "Expand"; }
-  }
-  table.addEventListener("click", function (ev) {
-    var btn = closest(ev.target, "button.expand");
+  /* ----- theme (leaderboard and report pages) ----- */
+  function isDark() { return root.getAttribute("data-theme") === "dark"; }
+  function syncTheme() {
+    var btn = doc.getElementById("theme");
     if (!btn) { return; }
-    var row = closest(btn, "tr.row-main");
-    var detail = row ? detailOf(row) : null;
-    if (!detail) { btn.hidden = true; return; }
-    var open = btn.getAttribute("aria-expanded") === "true";
-    setExpand(btn, !open);
-    detail.hidden = open;
-  });
+    var next = isDark() ? "light" : "dark";
+    btn.setAttribute("aria-label", "Switch to " + next + " theme");
+    btn.setAttribute("title", "Switch to " + next + " theme");
+  }
+  function setTheme(theme) {
+    root.setAttribute("data-theme", theme);
+    try { window.localStorage.setItem(THEME_KEY, theme); } catch (err) { /* private mode: keep the in-page choice */ }
+    syncTheme();
+  }
+  if (window.matchMedia) {
+    /* Follow the OS preference for as long as the visitor has not made a choice. */
+    var query = window.matchMedia("(prefers-color-scheme: dark)");
+    var followSystem = function (ev) {
+      if (!storedTheme()) { root.setAttribute("data-theme", ev.matches ? "dark" : "light"); syncTheme(); }
+    };
+    if (query.addEventListener) { query.addEventListener("change", followSystem); }
+    else if (query.addListener) { query.addListener(followSystem); }
+  }
+  syncTheme();
 
   /* ----- copy command ----- */
-  toArray(doc.querySelectorAll("[data-copy-target]")).forEach(function (btn) {
-    var target = doc.getElementById(btn.getAttribute("data-copy-target") || "");
-    var label = btn.querySelector(".copy-label") || btn;
-    var original = label.textContent;
-    var timer = null;
-    if (!target || !label.textContent.trim()) { btn.hidden = true; return; }
-    function flash(text) {
-      label.textContent = text;
-      if (timer) { window.clearTimeout(timer); }
-      timer = window.setTimeout(function () { label.textContent = original; }, 1800);
+  function flash(btn, text) {
+    var label = btn.getAttribute("data-label") || btn.textContent;
+    btn.setAttribute("data-label", label);
+    btn.textContent = text;
+    window.clearTimeout(btn._timer);
+    btn._timer = window.setTimeout(function () { btn.textContent = label; }, 1800);
+  }
+  function copyFallback(btn, text) {
+    var area = doc.createElement("textarea"), ok = false;
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    doc.body.appendChild(area);
+    area.select();
+    try { ok = doc.execCommand("copy"); } catch (err) { ok = false; }
+    area.parentNode.removeChild(area);
+    flash(btn, ok ? "Copied" : "Copy failed");
+  }
+  function copy(btn) {
+    var target = doc.getElementById(btn.getAttribute("data-copy") || "");
+    if (!target) { btn.hidden = true; return; }
+    var text = target.textContent;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { flash(btn, "Copied"); }, function () { copyFallback(btn, text); });
+    } else {
+      copyFallback(btn, text);
     }
-    function selectFallback() {
-      try {
-        var range = doc.createRange();
-        range.selectNodeContents(target);
-        var selection = window.getSelection();
-        selection.removeAllRanges();
-        selection.addRange(range);
-        flash("Select and copy");
-      } catch (err) { flash("Copy failed"); }
+  }
+
+  /* ----- leaderboard ----- */
+  function createBoard(list) {
+    var plot = doc.getElementById("area");
+    var rows = $$("[data-rec]", list);
+    var state = fresh();
+
+    function fresh() { return { platform: "all", verdict: "all", engine: "", query: "", ram: 0 }; }
+
+    function syncSeg(key) {
+      var seg = doc.querySelector('[data-seg="' + key + '"]');
+      if (!seg) { return; }
+      $$("button", seg).forEach(function (btn) {
+        btn.setAttribute("aria-pressed", String(btn.getAttribute("data-v") === String(state[key])));
+      });
     }
-    btn.addEventListener("click", function () {
-      var text = target.textContent;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(function () { flash("Copied"); }, selectFallback);
-      } else {
-        selectFallback();
+
+    function setOpen(el, open) {
+      if (open) { el.setAttribute("data-open", ""); } else { el.removeAttribute("data-open"); }
+      var toggle = $("[data-toggle]", el);
+      if (toggle) { toggle.setAttribute("aria-expanded", String(open)); }
+    }
+
+    /* A label that would run into an earlier label, the dashed line or the centre note is hidden; its
+       point stays and the table row right below carries the same figures.  The stylesheet already keeps
+       the labels apart, so this only guards unusual data or widths. */
+    function clearLabelCollisions() {
+      if (!plot) { return; }
+      var kept = [];
+      $$(".drop, .same", plot).forEach(function (el) { if (!el.hidden) { kept.push(el.getBoundingClientRect()); } });
+      $$(".lbl", plot).forEach(function (label) {
+        label.removeAttribute("data-collision");
+        if (label.hidden) { return; }
+        var box = label.getBoundingClientRect();
+        var hit = kept.some(function (other) {
+          return box.left < other.right && other.left < box.right && box.top < other.bottom && other.top < box.bottom;
+        });
+        if (hit) { label.setAttribute("data-collision", ""); } else { kept.push(box); }
+      });
+      $$("[data-collision]", plot).forEach(function (label) { label.hidden = true; });
+    }
+
+    function syncPlot(visible) {
+      if (!plot) { return; }
+      var shown = {};
+      visible.forEach(function (slug) { shown[slug] = true; });
+      $$("[data-slug]", plot).forEach(function (el) { el.hidden = !shown[el.getAttribute("data-slug")]; });
+      $$("[data-pair]", plot).forEach(function (el) {
+        var pair = el.getAttribute("data-pair").split(" ");
+        el.hidden = !(shown[pair[0]] && shown[pair[1]]);
+      });
+      var none = $(".none", plot);
+      if (none) { none.hidden = visible.length > 0; }
+      clearLabelCollisions();
+    }
+
+    function apply() {
+      var needle = state.query.trim().toLowerCase();
+      var limit = state.ram * FIT_RATIO;
+      var visible = [], fit = 0;
+      rows.forEach(function (el) {
+        var ok = (state.platform === "all" || el.getAttribute("data-platform") === state.platform) &&
+                 (state.verdict === "all" || el.getAttribute("data-verdict") === state.verdict) &&
+                 (!state.engine || el.getAttribute("data-engine") === state.engine) &&
+                 (!needle || (el.getAttribute("data-search") || "").indexOf(needle) !== -1);
+        var ram = parseFloat(el.getAttribute("data-ram")), known = !isNaN(ram);
+        var fits = known && ram <= limit;
+        el.hidden = !ok;
+        el.classList.toggle("fits", state.ram > 0 && fits);
+        el.classList.toggle("nofit", state.ram > 0 && known && !fits);
+        $$("[data-fit]", el).forEach(function (flag) {
+          flag.textContent = !state.ram ? "" : !known ? "RAM n/a" : fits ? "Fits" : "Too big";
+        });
+        if (!ok) { setOpen(el, false); } else { visible.push(el.getAttribute("data-rec")); if (state.ram && fits) { fit += 1; } }
+      });
+      $$(".grp", list).forEach(function (group) {
+        group.hidden = !$$("[data-rec]", group).some(function (el) { return !el.hidden; });
+      });
+      var filtered = state.platform !== "all" || state.verdict !== "all" || !!state.engine || !!needle;
+      var text = !rows.length ? "No records" : filtered ? visible.length + " of " + rows.length + " records" : rows.length + " records";
+      if (state.ram && rows.length) {
+        text += ". " + (fit || "None") + (fit === 1 ? " fits " : " fit ") + state.ram + " GB (limit " + limit.toFixed(2) + " GiB)";
       }
-    });
+      var status = doc.getElementById("status");
+      if (status) { status.textContent = text; }
+      $$("[data-reset]").forEach(function (btn) { btn.hidden = !(filtered || state.ram > 0); });
+      var empty = doc.getElementById("empty");
+      if (empty) { empty.hidden = visible.length > 0; }
+      var count = (state.platform !== "all" ? 1 : 0) + (state.verdict !== "all" ? 1 : 0) + (state.engine ? 1 : 0) + (state.ram > 0 ? 1 : 0);
+      $$("[data-count]").forEach(function (el) { el.textContent = count ? "(" + count + ")" : ""; });
+      syncPlot(visible);
+    }
+
+    function reset() {
+      state = fresh();
+      syncSeg("platform");
+      syncSeg("verdict");
+      syncSeg("ram");
+      var engine = doc.getElementById("engine");
+      if (engine) { engine.value = ""; }
+      var search = doc.getElementById("search");
+      if (search) { search.value = ""; search.focus(); }
+      apply();
+    }
+
+    function click(target, btn) {
+      if (btn) {
+        var seg = btn.closest("[data-seg]");
+        if (seg) {
+          if (btn.disabled) { return; }
+          var key = seg.getAttribute("data-seg");
+          state[key] = key === "ram" ? Number(btn.getAttribute("data-v")) : btn.getAttribute("data-v");
+          syncSeg(key);
+          apply();
+          return;
+        }
+        if (btn.hasAttribute("data-toggle")) {
+          var rec = btn.closest("[data-rec]");
+          if (rec) { setOpen(rec, !rec.hasAttribute("data-open")); }
+          return;
+        }
+        if (btn.hasAttribute("data-reset")) { reset(); return; }
+        if (btn.hasAttribute("data-more")) {
+          var bar = btn.closest("[data-bar]"), on = !bar.hasAttribute("data-open");
+          if (on) { bar.setAttribute("data-open", ""); } else { bar.removeAttribute("data-open"); }
+          btn.setAttribute("aria-expanded", String(on));
+          return;
+        }
+      }
+      /* The whole row is a pointer shortcut. Keyboard users have the button. */
+      var hit = target.closest("[data-hit]");
+      if (hit && !target.closest("a, button, input, select, label") && !String(window.getSelection ? window.getSelection() : "")) {
+        var el = hit.closest("[data-rec]");
+        if (el) { setOpen(el, !el.hasAttribute("data-open")); }
+      }
+    }
+
+    function openFromHash() {
+      var id = "";
+      try { id = decodeURIComponent(window.location.hash.slice(1)); } catch (err) { id = ""; }
+      var el = id && doc.getElementById(id);
+      if (el && el.hasAttribute("data-rec")) { setOpen(el, true); }
+    }
+
+    var engineSelect = doc.getElementById("engine");
+    if (engineSelect) { engineSelect.addEventListener("change", function () { state.engine = engineSelect.value; apply(); }); }
+    var searchInput = doc.getElementById("search");
+    if (searchInput) { searchInput.addEventListener("input", function () { state.query = searchInput.value; apply(); }); }
+    window.addEventListener("hashchange", openFromHash);
+    var relayout = window.requestAnimationFrame || function (fn) { fn(); };
+    window.addEventListener("resize", function () { relayout(clearLabelCollisions); });
+
+    return { click: click, apply: apply, openFromHash: openFromHash };
+  }
+
+  var list = doc.getElementById("list");
+  var board = list ? createBoard(list) : null;
+
+  doc.addEventListener("click", function (ev) {
+    var target = ev.target;
+    if (!(target && target.closest)) { return; }
+    var btn = target.closest("button");
+    if (btn && btn.id === "theme") { setTheme(isDark() ? "light" : "dark"); return; }
+    if (btn && btn.hasAttribute("data-copy")) { copy(btn); return; }
+    if (board) { board.click(target, btn); }
+  });
+  $$("[data-copy]").forEach(function (btn) {
+    if (!doc.getElementById(btn.getAttribute("data-copy") || "")) { btn.hidden = true; }
   });
 
-  apply();
+  if (board) {
+    board.apply();
+    board.openFromHash();
+  }
 })();
 """
 

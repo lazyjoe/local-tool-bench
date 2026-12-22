@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "site_url": "https://local-tool-bench.example",
+  "site_url": "https://local-tool-bench.pages.dev",
   "model_count": 3,
   "models": [
     {
