@@ -1,21 +1,21 @@
 # Local Tool Bench
 
-> Real-hardware tool_choice="auto" compatibility for local LLMs, not just tok/s. Data as of 2026-12-20.
+> Real-hardware tool_choice="auto" compatibility for local LLMs, not just tok/s. Data as of 2026-12-22.
 
 Models are probed on real hardware for tool_choice="auto" behaviour. The harness defines 12 cases (single calls, parallel calls, multi-turn round trips, strict schemas, optional arguments, restraint, numeric types, ambiguous tool selection and a forced-vs-auto canary). Verdict rule: PASS when every case passes; FAIL when zero non-restraint cases pass or the auto pass rate is below 50%; otherwise PARTIAL. Manual-verified-probe records list only the probes actually run, and nothing is interpolated or invented.
 
 ## Models (3)
 
+- [Muse Glimmer 1.5 30B (AtomicChat Dec 19)](https://local-tool-bench.example/models/muse-glimmer-15-atomicchat-splash190-m5pro.html): PASS 12/12 probes. Variant: Linear ablation (linear-ablation). Engine: Splash 1.9.0. Quant: Q4_K_M + mmproj-BF16. Draft model: meta-models/Muse-Glimmer-1.5-30B-assistant (DFlash2). Tested: 2026-12-22.
+  Hardware: Apple M5 Pro 64GB (307 GB/s), 22.1 GiB RAM. Platform: Apple Silicon. Reasoning effort: low. Coding tok/s 86.2 tok/s, Chinese tok/s 31.8, English tok/s 39.2, Long decode tok/s 61.4, Cold prefill tok/s 739.1, TTFT (s) 28.1 s, HMean tok/s 47.2 tok/s, Coding tok/s (low effort) 68.1, Chinese tok/s (low effort) 33.7, Long doc tokens 20742.
+  measurement_mode=12case-harness; probes run: single_leading_zero (pass), single_zh_args (pass), parallel_two_tools (pass), multi_turn_roundtrip (pass), enum_strict (pass), nested_json_args (pass), optional_omitted (pass), restraint_math (pass), restraint_chat_zh (pass), numeric_types (pass), ambiguous_tool_pick (pass), forced_vs_auto_canary (pass).
+  Diagnosis: 12/12 harness cases passed under tool_choice=auto at reasoning_effort=low, so the forced tool_choice=required fallback was not needed. Pure linear ablation preserved <|start|>assistant to=<tool> routing header; all auto tool calls parsed natively on Splash 1.9.0.
+  Evidence: https://x.com/iamlazyjoe/status/2135001088827011146
+
 - [Qwen4-35B-A3B Uncensored (MTP + PLE Offload)](https://local-tool-bench.example/models/qwen4-35b-a3b-uncensored-omlx087-m5pro.html): PASS 2/2 probes. Variant: Stock uncensored (stock-uncensored). Engine: oMLX 0.8.7. Quant: oQ4e-mtp + qwen4_ple_ssd_offload=true. Draft model: Built-in Lightning MTP. Tested: 2026-12-20.
   Hardware: Apple M5 Pro 64GB (307 GB/s), 21.92 GiB RAM. Platform: Apple Silicon. Reasoning effort: off / on. Coding tok/s 118.6 tok/s, Chinese tok/s 98.3, English tok/s 97.5, Long decode tok/s 96.3, Cold prefill tok/s 3340.0, TTFT (s) 8.04 s, HMean tok/s 101.9 tok/s, Long doc tokens 26838, Coding tok/s (DFlash2) 154.9 tok/s, Chinese tok/s (DFlash2) 86.3 tok/s.
   measurement_mode=manual-verified-probe; probes run: single_leading_zero_think_off (pass), single_leading_zero_think_on (pass).
   Diagnosis: Built-in MTP + qwen4_ple_ssd_offload saved 12.52 GB RAM (34.44 -> 21.92 GiB) with zero speed loss and 100% auto tool-call pass. Note: pairing stock DFlash2 with uncensored weights boosted coding to 154.9 tok/s but sank Chinese to 86.3 tok/s.
-
-- [Muse Glimmer 1.5 30B (AtomicChat Dec 19)](https://local-tool-bench.example/models/muse-glimmer-15-atomicchat-splash190-m5pro.html): PASS 4/4 probes. Variant: Linear ablation (linear-ablation). Engine: Splash 1.9.0. Quant: Q4_K_M + mmproj-BF16. Draft model: meta-models/Muse-Glimmer-1.5-30B-assistant (DFlash2). Tested: 2026-12-20.
-  Hardware: Apple M5 Pro 64GB (307 GB/s), 22.1 GiB RAM. Platform: Apple Silicon. Reasoning effort: none / low. Coding tok/s 86.2 tok/s, Chinese tok/s 31.8, English tok/s 39.2, Long decode tok/s 61.4, Cold prefill tok/s 739.1, TTFT (s) 28.1 s, HMean tok/s 47.2 tok/s, Coding tok/s (low effort) 68.1, Chinese tok/s (low effort) 33.7, Long doc tokens 20742.
-  measurement_mode=manual-verified-probe; probes run: single_leading_zero (pass), parallel_two_tools (pass), multi_turn_roundtrip (pass), vision_red_color (pass).
-  Diagnosis: Pure linear ablation preserved <|start|>assistant to=<tool> routing header; all auto tool calls parsed natively on Splash 1.9.0.
-  Evidence: https://x.com/iamlazyjoe/status/2135001088827011146
 
 - [Muse Glimmer 1.5 30B (OBLITERATUS LoRA)](https://local-tool-bench.example/models/muse-glimmer-15-obliteratus-splash190-m5pro.html): FAIL 0/3 probes. Variant: LoRA abliterated (lora-abliterated). Engine: Splash 1.9.0. Quant: Q4_K_M + mmproj-BF16. Draft model: meta-models/Muse-Glimmer-1.5-30B-assistant (DFlash2). Tested: 2026-12-20.
   Hardware: Apple M5 Pro 64GB (307 GB/s), 22.4 GiB RAM. Platform: Apple Silicon. Reasoning effort: none / low / medium. Coding tok/s 87.0 tok/s, Chinese tok/s 27.6, English tok/s 38.7, Long decode tok/s 55.4, Cold prefill tok/s 736.2, TTFT (s) 28.2 s, HMean tok/s 43.7 tok/s, Coding tok/s (low effort) 44.9, Chinese tok/s (low effort) 32.6, Long doc tokens 20742.

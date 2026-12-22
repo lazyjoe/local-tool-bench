@@ -693,7 +693,7 @@ def _leaderboard_detail(rec: Dict[str, Any]) -> str:
         items.append('<li class="%s"><span class="dot" aria-hidden="true"></span>'
                      '<span class="visually-hidden">%s: </span><code>%s</code>'
                      '<span class="case-note">%s</span></li>'
-                     % (state, "pass" if state == "pass" else "fail", esc(case["case_id"]), note))
+                     % (state, "pass" if state == "pass" else "fail", soft(case["case_id"]), note))
     mode = rec.get("measurement_mode") or "n/a"
     detail_url = "models/" + rec["slug"] + ".html"
     return "\n".join([
@@ -992,7 +992,7 @@ def _cases_table(rec: Dict[str, Any]) -> str:
         raw = case.get("raw_content_preview")
         raw_html = '<pre class="raw"><code>' + esc(raw) + "</code></pre>" if raw else '<span class="na">n/a</span>'
         cells = [
-            td("Case", "<code>" + esc(case["case_id"]) + "</code>", "cell-case"),
+            td("Case", "<code>" + soft(case["case_id"]) + "</code>", "cell-case"),
             td("Category", esc(case["category"])),
             td("Result", result, "cell-result"),
             td("Latency", num_html(case.get("latency_ms")) + ' <span class="unit">ms</span>'),
@@ -1259,6 +1259,9 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
+/* Safety net only. Every rule below keeps its content inside the viewport by itself; this just
+   guarantees that a stray long token can never produce a horizontal scrollbar. */
+html, body { overflow-x: clip; }
 h1, h2, h3, p, dl, dd, figure, pre, ul, ol { margin: 0; }
 ul, ol { padding: 0; list-style: none; }
 a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .18em; }
@@ -1338,24 +1341,29 @@ pre code { background: none; padding: 0; font-size: inherit; color: inherit; }
 
 /* ---------- Failure diagnostic callout ---------- */
 .callout { padding: 0 0 8px; }
-.callout-box { background: #fff; border: 1px solid var(--rule); border-left: 4px solid var(--ink); padding: 28px 32px 28px 28px; }
+.callout-box { background: #fff; border: 1px solid var(--rule); border-left: 4px solid var(--ink); padding: 28px 32px 28px 28px; min-width: 0; max-width: 100%; }
 .callout-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 10px; }
 .callout-head .eyebrow { margin: 0; }
-.callout h2 { font-family: var(--serif); font-size: 25px; font-weight: 500; line-height: 1.25; letter-spacing: -.01em; margin-bottom: 22px; max-width: 40em; }
-.callout h2 code { font-size: .78em; background: none; padding: 0; font-weight: 500; }
+.callout h2 { font-family: var(--serif); font-size: 25px; font-weight: 500; line-height: 1.25; letter-spacing: -.01em; margin-bottom: 22px; max-width: 40em; min-width: 0; overflow-wrap: break-word; }
+.callout h2 code { font-size: .78em; background: none; padding: 0; font-weight: 500; overflow-wrap: anywhere; }
 .callout-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 24px 40px; }
-.callout .label { font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
-.callout .label code { font-size: 10.5px; letter-spacing: .04em; text-transform: none; }
+/* Grid items may shrink below their min-content and never exceed the card, so a long unbreakable
+   token wraps inside its own box instead of widening the grid item or the page. */
+.callout-grid > * { min-width: 0; max-width: 100%; }
+.callout .label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; min-width: 0; max-width: 100%; }
+.callout .label code { font-size: 10.5px; letter-spacing: .04em; text-transform: none; overflow-wrap: anywhere; }
 .callout .case-line { margin-top: 10px; font-size: 13px; color: var(--muted); }
-.callout .case-line code { background: none; padding: 0; font-size: 12px; color: var(--ink-2); }
-.callout pre.raw, td pre.raw { background: var(--paper-2); border: 1px solid var(--rule); padding: 14px 16px; font-size: 13px; line-height: 1.55; color: var(--ink); }
+.callout .case-line code { background: none; padding: 0; font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+.callout pre.raw, td pre.raw { background: var(--paper-2); border: 1px solid var(--rule); padding: 14px 16px; font-size: 13px; line-height: 1.55; color: var(--ink); overflow-wrap: anywhere; word-break: break-word; min-width: 0; max-width: 100%; }
 .callout .diag { color: var(--ink-2); font-size: 15px; }
 .callout .note { color: var(--ink-2); }
 .mini { width: 100%; border-collapse: collapse; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); margin-bottom: 16px; }
-.mini th, .mini td { text-align: left; padding: 10px 12px 10px 0; vertical-align: top; border-bottom: 1px solid var(--rule); font-size: 14px; }
+.mini th, .mini td { text-align: left; padding: 10px 12px 10px 0; vertical-align: top; border-bottom: 1px solid var(--rule); font-size: 14px; overflow-wrap: anywhere; }
 .mini tbody tr:last-child th, .mini tbody tr:last-child td { border-bottom: 0; }
 .mini thead th { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
 .mini tbody th { font-weight: 500; }
+/* Fixed badge width so the FAIL / PASS descriptions start at the same x in both rows. */
+.mini .badge, .mini td .na { display: inline-flex; align-items: center; min-width: 68px; justify-content: center; text-align: center; }
 .callout-link { margin-top: 14px; font-size: 14px; }
 
 /* ---------- Sections ---------- */
@@ -1457,11 +1465,11 @@ tbody.is-last tr.row-detail td { border-bottom: 0; }
 .row-meta { margin-top: 8px; font-size: 13px; color: var(--muted) !important; }
 .case-list { display: grid; gap: 5px; font-size: 13.5px; }
 .case-list li { display: grid; grid-template-columns: 10px auto 1fr; gap: 8px; align-items: baseline; color: var(--ink-2); }
-.case-list code { background: #fff; font-size: 12px; }
+.case-list code { background: #fff; font-size: 12px; overflow-wrap: anywhere; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--pass); }
 li.fail .dot { background: var(--fail); }
 .case-note, .case-extra { color: var(--muted); }
-.case-extra { font-family: var(--mono); font-size: 12px; }
+.case-extra { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
 .row-more { margin-top: 14px; font-size: 13.5px; }
 tr.row-main.fits td { background: var(--accent-tint); }
 tr.row-main.fits td.cell-model { box-shadow: inset 3px 0 0 var(--accent); }
@@ -1491,7 +1499,7 @@ tr.row-main.no-fit td .fit-chip { display: none; }
 .cases .cell-n { width: 36px; color: var(--muted); }
 .cases .cell-case { white-space: nowrap; }
 .cases .cell-case code { background: none; padding: 0; color: var(--ink); font-size: 13px; }
-.cases-detail .cell-case code { background: none; padding: 0; color: var(--ink); font-size: 13px; }
+.cases-detail .cell-case code { background: none; padding: 0; color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
 .cases-detail th.col-num, .cases-detail td.cell-result { text-align: left; }
 .cases-detail td.cell-result { white-space: nowrap; }
 .modes { display: grid; gap: 8px; font-size: 14.5px; color: var(--ink-2); max-width: 80ch; margin-bottom: 14px; }
@@ -1557,12 +1565,12 @@ table.metrics { width: 100%; max-width: 760px; border-collapse: collapse; border
     padding: 4px 16px; margin: 0 0 12px;
   }
   .cases-detail tbody td {
-    display: grid; grid-template-columns: minmax(100px, 32%) 1fr; gap: 12px; padding: 10px 0;
+    display: grid; grid-template-columns: minmax(100px, 32%) minmax(0, 1fr); gap: 12px; padding: 10px 0;
     border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; white-space: normal;
   }
   .cases-detail tbody td:last-child { border-bottom: 0; }
-  .cases-detail td pre.raw { max-width: none; }
-  .cases-detail td.cell-raw { grid-template-columns: 1fr; gap: 0; }
+  .cases-detail td pre.raw { max-width: 100%; }
+  .cases-detail td.cell-raw { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .cases-detail td.cell-raw::before { margin-bottom: 6px; }
   .table-stack td:not([data-label]) .v { grid-column: 1 / -1; }
   .metrics .col-key { display: none; }
@@ -1587,7 +1595,7 @@ table.metrics { width: 100%; max-width: 760px; border-collapse: collapse; border
   #leaderboard-table tbody tr, #leaderboard-table tbody td { display: block; }
   #leaderboard-table tbody tr.row-main { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 6px; }
   #leaderboard-table tbody tr.row-main td {
-    grid-column: 1 / -1; display: grid; grid-template-columns: minmax(112px, 36%) 1fr; gap: 10px; padding: 10px 0;
+    grid-column: 1 / -1; display: grid; grid-template-columns: minmax(112px, 36%) minmax(0, 1fr); gap: 10px; padding: 10px 0;
     border-bottom: 1px solid var(--rule); vertical-align: top; text-align: left; min-width: 0; white-space: normal;
   }
   #leaderboard-table tbody tr.row-main td.cell-num {
@@ -1609,7 +1617,7 @@ table.metrics { width: 100%; max-width: 760px; border-collapse: collapse; border
   #leaderboard-table tbody tr.row-main.no-fit td .model-name, #leaderboard-table tbody tr.row-main.no-fit td .num,
   #leaderboard-table tbody tr.row-main.no-fit td .hw, #leaderboard-table tbody tr.row-main.no-fit td .engine { color: var(--ink); }
   #leaderboard-table tbody tr.row-main.no-fit td .badge { opacity: 1; }
-  .row-detail-inner { grid-template-columns: 1fr; padding: 16px; }
+  .row-detail-inner { grid-template-columns: minmax(0, 1fr); padding: 16px; }
   .row-more { margin-top: 12px; }
   .case-list li { grid-template-columns: 10px minmax(0, 1fr); }
   .case-list .case-note { grid-column: 2; }
@@ -1621,10 +1629,19 @@ table.metrics { width: 100%; max-width: 760px; border-collapse: collapse; border
   .header-inner { gap: 4px 16px; }
   .site-nav { gap: 2px 14px; font-size: 13px; }
   .hero { padding: 40px 0 32px; }
+  /* Readable headline that can always wrap: the inline code token breaks anywhere as a last resort. */
+  .hero h1 { font-size: clamp(26px, 7.2vw, 34px); overflow-wrap: break-word; max-width: 100%; }
+  .hero h1 code { font-size: .78em; overflow-wrap: anywhere; word-break: break-word; }
   .lede { font-size: 17px; margin-bottom: 30px; }
+  /* Stats strip: two clean columns, every row divided; an odd last cell (the 5th) spans the full row. */
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat, .stat + .stat { padding: 12px 12px 12px 0; border-left: 0; }
+  .stat:nth-child(2n) { padding-left: 16px; border-left: 1px solid var(--rule); }
+  .stat:nth-child(n+3) { border-top: 1px solid var(--rule); }
+  .stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .callout-box { padding: 20px 18px 20px 16px; }
-  .callout h2 { font-size: 21px; }
-  .callout-grid { grid-template-columns: 1fr; gap: 20px; }
+  .callout h2 { font-size: 21px; max-width: 100%; }
+  .callout-grid { grid-template-columns: minmax(0, 1fr); gap: 20px; }
   .section { padding: 40px 0; }
   .section h2, .section-leaderboard h2 { font-size: 25px; }
   .section-note { text-align: left; max-width: none; }
@@ -1635,14 +1652,14 @@ table.metrics { width: 100%; max-width: 760px; border-collapse: collapse; border
   .seg:nth-child(3n+1) { border-left: 0; }
   .seg:nth-child(-n+3) { border-top: 0; }
   .search { max-width: none; }
-  .rules { grid-template-columns: 1fr; gap: 18px; margin: 24px 0 30px; }
+  .rules { grid-template-columns: minmax(0, 1fr); gap: 18px; margin: 24px 0 30px; }
   .cmd pre { padding: 14px; font-size: 11.5px; }
-  .meta { grid-template-columns: 1fr; }
+  .meta { grid-template-columns: minmax(0, 1fr); }
   .report h2 { margin-top: 36px; }
   .stat dd { font-size: 24px; }
   .diag-quote { font-size: 16px; padding-left: 16px; }
   .footer-inner { flex-direction: column; }
-  .cases-detail tbody td, #leaderboard-table tbody tr.row-main td { grid-template-columns: minmax(108px, 36%) 1fr; gap: 10px; }
+  .cases-detail tbody td, #leaderboard-table tbody tr.row-main td { grid-template-columns: minmax(108px, 36%) minmax(0, 1fr); gap: 10px; }
   .cases-detail tbody td { padding: 8px 0; }
   .meta > div { padding: 10px 0; }
   .pager { flex-direction: column; }

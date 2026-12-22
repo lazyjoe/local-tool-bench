@@ -51,10 +51,10 @@ SEED_SLUGS = [
     "muse-glimmer-15-obliteratus-splash190-m5pro",
     "qwen4-35b-a3b-uncensored-omlx087-m5pro",
 ]
-# Sorted leaderboard order: PASS first, then newest tested_at (all equal here), then hmean_tok_s desc.
+# Sorted leaderboard order: PASS first, then newest tested_at, then hmean_tok_s desc.
 EXPECTED_SORTED_SLUGS = [
-    "qwen4-35b-a3b-uncensored-omlx087-m5pro",  # PASS, hmean 101.9
-    "muse-glimmer-15-atomicchat-splash190-m5pro",  # PASS, hmean 47.2
+    "muse-glimmer-15-atomicchat-splash190-m5pro",  # PASS, tested 2026-12-22 (newest record)
+    "qwen4-35b-a3b-uncensored-omlx087-m5pro",  # PASS, tested 2026-12-20, hmean 101.9
     "muse-glimmer-15-obliteratus-splash190-m5pro",  # FAIL
 ]
 EXPECTED_SITE_FILES = {
@@ -67,6 +67,40 @@ EXPECTED_SITE_FILES = {
     "sitemap.xml",
 } | {"models/%s.html" % slug for slug in SEED_SLUGS}
 VERIFIED_NUMBERS = ["86.2", "87.0", "118.6", "21.92", "22.1", "22.4"]
+# The 2026-12-22 live 12-case harness probe of the AtomicChat record, exactly as recorded
+# (case_id, category, latency_ms, prompt_tokens, completion_tokens). The skipped canary made no request.
+ATOMICCHAT_CASES = [
+    ("single_leading_zero", "single", 2521, 929, 95),
+    ("single_zh_args", "single", 2749, 924, 104),
+    ("parallel_two_tools", "parallel", 2697, 805, 125),
+    ("multi_turn_roundtrip", "multi_turn", 3331, 1925, 115),
+    ("enum_strict", "schema", 2796, 885, 113),
+    ("nested_json_args", "schema", 2973, 987, 143),
+    ("optional_omitted", "schema", 2189, 838, 77),
+    ("restraint_math", "restraint", 1992, 1043, 22),
+    ("restraint_chat_zh", "restraint", 1661, 1038, 47),
+    ("numeric_types", "numeric", 2531, 862, 110),
+    ("ambiguous_tool_pick", "selection", 3026, 1300, 98),
+    ("forced_vs_auto_canary", "canary", None, None, None),
+]
+# Throughput block reproduced verbatim from the 2026-12-20 benchmark session (same weights and engine).
+ATOMICCHAT_METRICS = {
+    "coding_tok_s": 86.2,
+    "zh_tok_s": 31.8,
+    "en_tok_s": 39.2,
+    "long_decode_tok_s": 61.4,
+    "cold_prefill_tok_s": 739.1,
+    "ttft_s": 28.1,
+    "hmean_tok_s": 47.2,
+    "low_coding_tok_s": 68.1,
+    "low_zh_tok_s": 33.7,
+    "long_doc_tokens": 20742,
+}
+ATOMICCHAT_SOURCE_NOTE = (
+    "12-case automated harness run live on Apple M5 Pro 64GB (Splash 1.9.0, reasoning_effort=low) on "
+    "2026-12-22; throughput metrics reproduced verbatim from the 2026-12-20 benchmark session on the same "
+    "weights and engine."
+)
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 FORBIDDEN = "outbound network forbidden"
@@ -939,7 +973,7 @@ class ProbeNetworkEscapeTests(NoNetworkTestCase):
 
 
 # ----------------------------------------------------------------------------------------------
-# Seed records: only the 3 verified facts, nothing invented
+# Seed records: only verified facts, nothing invented
 # ----------------------------------------------------------------------------------------------
 class SeedRecordTests(NoNetworkTestCase):
     def setUp(self):
@@ -950,19 +984,26 @@ class SeedRecordTests(NoNetworkTestCase):
         self.assertEqual(sorted(self.records), sorted(SEED_SLUGS))
 
     def test_seed_facts_are_verbatim(self):
+        # 2026-12-22 live 12-case harness probe (measurement_mode 12case-harness).
         muse = self.records[SEED_SLUGS[0]]
-        self.assertEqual(muse["tested_at"], "2026-12-20")
+        self.assertEqual(muse["tested_at"], "2026-12-22")
+        self.assertEqual(muse["measurement_mode"], "12case-harness")
         self.assertEqual(muse["verdict"], "PASS")
-        self.assertEqual((muse["passed_cases"], muse["total_cases"], muse["auto_tool_pass_rate"]), (4, 4, 100.0))
+        self.assertEqual((muse["passed_cases"], muse["total_cases"], muse["auto_tool_pass_rate"]), (12, 12, 100.0))
+        self.assertIsNone(muse["forced_fallback_passed"])
+        self.assertEqual(muse["reasoning_effort"], "low")
         self.assertEqual(muse["variant_type"], "linear-ablation")
         self.assertEqual(muse["engine"], "Splash 1.9.0")
         self.assertEqual(muse["ram_gib"], 22.1)
         self.assertEqual(muse["metrics"]["coding_tok_s"], 86.2)
         self.assertEqual(muse["metrics"]["hmean_tok_s"], 47.2)
-        self.assertEqual([c["case_id"] for c in muse["cases"]], ["single_leading_zero", "parallel_two_tools", "multi_turn_roundtrip", "vision_red_color"])
+        self.assertEqual([c["case_id"] for c in muse["cases"]], CASE_IDS)
         self.assertEqual(muse["evidence_url"], "https://x.com/iamlazyjoe/status/2135001088827011146")
 
+        # Manual verified probes (2026-12-20), unchanged.
         obl = self.records[SEED_SLUGS[1]]
+        self.assertEqual(obl["measurement_mode"], "manual-verified-probe")
+        self.assertEqual(obl["tested_at"], "2026-12-20")
         self.assertEqual(obl["verdict"], "FAIL")
         self.assertEqual((obl["passed_cases"], obl["total_cases"], obl["auto_tool_pass_rate"]), (0, 3, 0.0))
         self.assertIs(obl["forced_fallback_passed"], True)
@@ -971,20 +1012,57 @@ class SeedRecordTests(NoNetworkTestCase):
         self.assertEqual(obl["cases"][0]["raw_content_preview"], LEAK)
 
         qwen = self.records[SEED_SLUGS[2]]
+        self.assertEqual(qwen["measurement_mode"], "manual-verified-probe")
+        self.assertEqual(qwen["tested_at"], "2026-12-20")
         self.assertEqual(qwen["verdict"], "PASS")
         self.assertEqual((qwen["passed_cases"], qwen["total_cases"]), (2, 2))
         self.assertEqual(qwen["ram_gib"], 21.92)
         self.assertEqual(qwen["metrics"]["coding_tok_s"], 118.6)
         self.assertEqual(qwen["evidence_url"], "")
 
-    def test_seed_records_are_marked_manual_and_consistent(self):
+    def test_atomicchat_record_is_the_verified_2026_12_22_harness_probe(self):
+        """Every per-case number and the throughput block are pinned; the brief forbids inventing any."""
+        muse = self.records[SEED_SLUGS[0]]
+        # identity carried over from the 2026-12-20 record
+        for key, value in (
+            ("slug", "muse-glimmer-15-atomicchat-splash190-m5pro"),
+            ("model_id", "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:Q4_K_M@8ef2a4b6"),
+            ("display_name", "Muse Glimmer 1.5 30B (AtomicChat Dec 19)"),
+            ("quant", "Q4_K_M + mmproj-BF16"),
+            ("draft_model", "meta-models/Muse-Glimmer-1.5-30B-assistant (DFlash2)"),
+            ("hardware", "Apple M5 Pro 64GB (307 GB/s)"),
+            ("platform", "apple-silicon"),
+            ("evidence_url", "https://x.com/iamlazyjoe/status/2135001088827011146"),
+        ):
+            self.assertEqual(muse[key], value, key)
+        self.assertEqual(list(muse["metrics"].items()), list(ATOMICCHAT_METRICS.items()))
+        got = [
+            (c["case_id"], c["category"], c["latency_ms"], c["prompt_tokens"], c["completion_tokens"])
+            for c in muse["cases"]
+        ]
+        self.assertEqual(got, ATOMICCHAT_CASES)
+        self.assertTrue(all(c["passed"] is True and c["reason"] == "ok" for c in muse["cases"]))
+        canary = muse["cases"][-1]
+        self.assertEqual(sorted(canary), sorted(CASE_KEYS + ("skipped_auto_passed", "forced_fallback_passed")))
+        self.assertIs(canary["skipped_auto_passed"], True)
+        self.assertIs(canary["forced_fallback_passed"], None)
+        self.assertTrue(all("note" not in c and "raw_content_preview" not in c for c in muse["cases"]))
+        self.assertEqual(muse["source_note"], ATOMICCHAT_SOURCE_NOTE)
+        self.assertNotIn("\u2014", muse["diagnosis"])
+        self.assertIn("12/12", muse["diagnosis"])
+
+    def test_seed_records_carry_their_mode_and_are_consistent(self):
+        modes = {slug: "manual-verified-probe" for slug in SEED_SLUGS}
+        modes[SEED_SLUGS[0]] = "12case-harness"
         for slug, rec in self.records.items():
             self.assertEqual(rec["schema_version"], "1.0")
-            self.assertEqual(rec["measurement_mode"], "manual-verified-probe")
+            self.assertEqual(rec["measurement_mode"], modes[slug], slug)
             self.assertEqual(rec["slug"], slug)
             self.assertEqual(rec["total_cases"], len(rec["cases"]))
             self.assertEqual(rec["passed_cases"], sum(1 for c in rec["cases"] if c["passed"]))
             self.assertAlmostEqual(rec["auto_tool_pass_rate"], round(100.0 * rec["passed_cases"] / rec["total_cases"], 1))
+            if rec["measurement_mode"] == "12case-harness":
+                self.assertEqual([c["case_id"] for c in rec["cases"]], CASE_IDS)  # a harness record always covers all 12
             for c in rec["cases"]:
                 self.assertEqual(c["reason"] == "ok", c["passed"])
                 if c["passed"]:
@@ -1089,6 +1167,79 @@ def renderings(value):
     if isinstance(value, float) and value.is_integer():
         return {str(int(value)), str(value)}
     return {str(value)}
+
+
+def media_block(css, query):
+    """Inner text of the first `@media (<query>) { ... }` block of a stylesheet."""
+    start = css.index("@media (%s) {" % query)
+    depth, i = 0, start
+    while i < len(css):
+        if css[i] == "{":
+            depth += 1
+        elif css[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return css[css.index("{", start) + 1:i]
+        i += 1
+    raise AssertionError("unterminated @media (%s) block" % query)
+
+
+def rule_declarations(css, selector):
+    """Declaration text of the rule whose selector list is exactly `selector` (one selector list per line)."""
+    match = re.search(r"(?m)^" + re.escape(selector) + r"\s*\{([^}]*)\}", css)
+    assert match, "no rule for selector %r" % selector
+    return match.group(1)
+
+
+# ----------------------------------------------------------------------------------------------
+# CSS regression: the 390px layout must never overflow horizontally
+# ----------------------------------------------------------------------------------------------
+def assert_mobile_overflow_guards(testcase, css):
+    """All the rules that keep the page inside a 390px (and narrower) viewport."""
+    # Safety net only: the real fixes are the wrap / min-width guards below.
+    testcase.assertIn("html, body { overflow-x: clip; }", css)
+    # Callout card: grid children may shrink below min-content and never exceed the card.
+    testcase.assertIn(".callout-grid > * { min-width: 0; max-width: 100%; }", css)
+    for selector in (".callout-box", ".callout h2", ".callout .label", ".callout pre.raw, td pre.raw"):
+        testcase.assertIn("min-width: 0;", rule_declarations(css, selector), selector)
+    for selector in (".callout-box", ".callout .label", ".callout pre.raw, td pre.raw"):
+        testcase.assertIn("max-width: 100%;", rule_declarations(css, selector), selector)
+    # The headline keeps its 40em reading measure on desktop and is capped at the card width on mobile.
+    testcase.assertIn("max-width: 40em; min-width: 0;", rule_declarations(css, ".callout h2"))
+    testcase.assertIn(".callout h2 { font-size: 21px; max-width: 100%; }", media_block(css, "max-width: 719px"))
+    label = rule_declarations(css, ".callout .label")
+    testcase.assertIn("display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;", label)
+    testcase.assertIn("overflow-wrap: anywhere;", rule_declarations(css, ".callout .label code"))
+    raw = rule_declarations(css, ".callout pre.raw, td pre.raw")
+    testcase.assertIn("overflow-wrap: anywhere;", raw)
+    testcase.assertIn("word-break: break-word;", raw)
+    testcase.assertIn("overflow-wrap: anywhere;", rule_declarations(css, ".callout h2 code"))
+    # FAIL and PASS descriptions line up: every status badge (or n/a) in the mini table is 68px wide.
+    testcase.assertIn(
+        ".mini .badge, .mini td .na { display: inline-flex; align-items: center; min-width: 68px; "
+        "justify-content: center; text-align: center; }",
+        css,
+    )
+    # No grid track may keep an `auto` minimum: a bare `1fr` track grows to its content's min-content.
+    for query in ("max-width: 959px", "max-width: 719px"):
+        block = media_block(css, query)
+        for value in re.findall(r"grid-template-columns:([^;]*);", block):
+            testcase.assertNotRegex(value.strip(), r"^(?:[\w.]+\s+)*1fr(?:\s+[\w.]+)*$", "%s: %s" % (query, value))
+    # Stacked cards (leaderboard rows and detail-page case rows): value column shrinks, long ids wrap.
+    testcase.assertIn("minmax(112px, 36%) minmax(0, 1fr)", media_block(css, "max-width: 959px"))
+    testcase.assertIn("minmax(100px, 32%) minmax(0, 1fr)", media_block(css, "max-width: 959px"))
+    testcase.assertIn("minmax(108px, 36%) minmax(0, 1fr)", media_block(css, "max-width: 719px"))
+    testcase.assertIn("overflow-wrap: anywhere;", rule_declarations(css, ".cases-detail .cell-case code"))
+    mobile = media_block(css, "max-width: 719px")
+    # Stats strip: two clean columns, every row divided, odd last cell spans the full row (no L-shaped gap).
+    testcase.assertIn(".stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }", mobile)
+    testcase.assertIn(".stat:nth-child(2n) { padding-left: 16px; border-left: 1px solid var(--rule); }", mobile)
+    testcase.assertIn(".stat:nth-child(n+3) { border-top: 1px solid var(--rule); }", mobile)
+    testcase.assertIn(".stat:last-child:nth-child(odd) { grid-column: 1 / -1; }", mobile)
+    # Hero headline: readable mobile size, wraps, and the inline tool_choice token can break.
+    testcase.assertIn(".hero h1 { font-size: clamp(26px, 7.2vw, 34px); overflow-wrap: break-word; max-width: 100%; }", mobile)
+    testcase.assertIn(".hero h1 code { font-size: .78em; overflow-wrap: anywhere; word-break: break-word; }", mobile)
+    testcase.assertIn(".callout-grid { grid-template-columns: minmax(0, 1fr); gap: 20px; }", mobile)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -1240,6 +1391,27 @@ class SiteBuildTests(NoNetworkTestCase):
             self.assertGreater(record["ram_gib"], 24 * 0.78)
             self.assertLessEqual(record["ram_gib"], 32 * 0.78)
 
+    def test_generated_css_has_the_mobile_overflow_guards(self):
+        assert_mobile_overflow_guards(self, self.read("style.css"))
+
+    def test_committed_site_css_is_what_the_generator_emits(self):
+        """The committed site/style.css must be the rebuilt output, never a hand-edited copy of it."""
+        committed = (REPO_ROOT / "site" / "style.css").read_text(encoding="utf-8")
+        self.assertEqual(committed, build_site.STYLE_CSS)
+        self.assertEqual(committed, self.read("style.css"))
+        assert_mobile_overflow_guards(self, committed)
+        self.assertEqual((REPO_ROOT / "site" / "app.js").read_text(encoding="utf-8"), build_site.APP_JS)
+
+    def test_long_case_ids_get_break_opportunities_but_keep_their_text(self):
+        """Case ids are rendered with <wbr> after each underscore so a long id wraps at its seams."""
+        page = self.read("models/%s.html" % SEED_SLUGS[0])
+        self.assertIn("<code>forced_<wbr>vs_<wbr>auto_<wbr>canary</code>", page)
+        self.assertIn("<code>multi_<wbr>turn_<wbr>roundtrip</code>", page)
+        _, checker = check_html(self.out / "models" / (SEED_SLUGS[0] + ".html"))
+        self.assertIn("forced_vs_auto_canary", "".join(checker.text))
+        index = self.read("index.html")
+        self.assertIn("<code>ambiguous_<wbr>tool_<wbr>pick</code>", index)
+
 
 class SiteValidationTests(NoNetworkTestCase):
     def setUp(self):
@@ -1322,7 +1494,7 @@ class SiteBuildWithHarnessRecordTests(_ProbeTestBase):
         _, result = self.run_probe()
         harness_slug = "harness-pass-test"
         result["slug"] = harness_slug
-        result["tested_at"] = "2026-12-20"  # same date as the seeds -> hmean decides the PASS ordering
+        result["tested_at"] = "2026-12-20"  # same date as the 12-20 seeds -> hmean decides their PASS ordering
         data = Path(self.tmp.name) / "data"
         data.mkdir()
         for src in DATA_DIR.glob("*.json"):
@@ -1336,7 +1508,8 @@ class SiteBuildWithHarnessRecordTests(_ProbeTestBase):
         index = (out / "index.html").read_text(encoding="utf-8")
         self.assertIn("12/12", index)
         rows = list(dict.fromkeys(re.findall(r'data-slug="([^"]+)"', index)))
-        # PASS first (hmean desc; the harness record has no hmean so it sorts last among PASS), then FAIL
+        # PASS first: the 12-22 AtomicChat record (newest), then the 12-20 records by hmean desc (the
+        # harness record has no hmean so it sorts after qwen), then the FAIL record.
         self.assertEqual(rows, EXPECTED_SORTED_SLUGS[:2] + [harness_slug, SEED_SLUGS[1]])
         _, checker = check_html(out / "models" / (harness_slug + ".html"))
         self.assertEqual(checker.errors, [])
