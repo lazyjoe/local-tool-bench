@@ -15,6 +15,7 @@ the content straight from the HTML; ``app.js`` only adds interactivity.
 * ``data.json``            all records, verbatim, in display order
 * ``llms.txt``             plain-text summary for AI search engines
 * ``robots.txt`` / ``sitemap.xml``
+* ``.nojekyll``            empty marker so GitHub Pages serves ``site/`` as is
 * ``style.css`` / ``app.js`` (vanilla, no dependencies, no CDN, light + dark)
 
 Every figure on the site comes from the records; missing values render as
@@ -51,7 +52,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 SCHEMA_VERSION = "1.0"
 SITE_TITLE = "Local Tool Bench"
 ORG_NAME = "Local Tool Bench"
-DEFAULT_SITE_URL = "https://local-tool-bench.pages.dev"
+DEFAULT_SITE_URL = "https://lazyjoe.github.io/local-tool-bench"
 THEME_KEY = "ltb-theme"
 
 VERDICT_RANK = {"PASS": 0, "PARTIAL": 1, "FAIL": 2}
@@ -74,12 +75,17 @@ STRING_FIELDS = (
 )
 CASE_KEYS = ("case_id", "category", "passed", "reason")
 CASE_OPTIONAL_INTS = ("latency_ms", "prompt_tokens", "completion_tokens")
+# Optional top-level fields, both absent unless measured: ``repeat_runs`` is how many
+# consecutive harness runs gave identical case outcomes, ``chat_template_sha256`` the SHA-256
+# (full, or its leading hex) of the GGUF ``tokenizer.chat_template``.
+SHA256_MIN_HEX = 8
 
 FIT_RATIO = 0.78
 RAM_CHOICES = (16, 24, 32, 64, 128)
 
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+HEX_RE = re.compile(r"^[0-9a-f]+$")
 NULL_CALLS_RE = re.compile(r"tool_calls\s*[=:]\s*(?:none|null|empty|\[\])|no tool_calls", re.I)
 EM_DASH = "\u2014"
 _ALNUM_LEAD = re.compile(r"[A-Za-z0-9]+")
@@ -286,6 +292,15 @@ def validate_result(rec: Any, path: str = "<record>") -> None:
     if rec["forced_fallback_passed"] not in (True, False, None):
         raise SchemaError("%s: field 'forced_fallback_passed' must be true, false or null, got %r"
                           % (path, rec["forced_fallback_passed"]))
+    if "repeat_runs" in rec and not (_is_int(rec["repeat_runs"]) and rec["repeat_runs"] >= 1):
+        raise SchemaError("%s: field 'repeat_runs' must be a positive integer or absent, got %r"
+                          % (path, rec["repeat_runs"]))
+    template_sha = rec.get("chat_template_sha256")
+    if template_sha is not None and not (
+            isinstance(template_sha, str) and SHA256_MIN_HEX <= len(template_sha) <= 64
+            and len(template_sha) % 2 == 0 and HEX_RE.match(template_sha)):
+        raise SchemaError("%s: field 'chat_template_sha256' must be 8 to 64 lower-case hex characters or null, got %r"
+                          % (path, template_sha))
 
     metrics = rec["metrics"]
     if not isinstance(metrics, dict):
@@ -567,6 +582,25 @@ def short_name(rec: Dict[str, Any]) -> str:
     return "-".join(parts) or org or rec["display_name"]
 
 
+def _quant_base(quant: str) -> str:
+    """The language-model quant behind a quant string: everything before a parenthetical or
+    a ``+``-joined add-on such as the mmproj vision projector.  "Q4_K_M + mmproj-BF16" and
+    "Q4_K_M (language-only probe; ...)" are both ``Q4_K_M``."""
+    return re.split(r"\s*[+(]", quant, 1)[0].strip() or quant
+
+
+def _publisher(model_id: str) -> str:
+    """The repository in front of a model id ("OBLITERATUS/Muse-..." -> "OBLITERATUS")."""
+    org, sep, _rest = model_id.partition("/")
+    return org if sep else ""
+
+
+def _same_setup(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Same machine, engine and language-model quant, so that only the build differs."""
+    return (a["hardware"] == b["hardware"] and a["engine"] == b["engine"]
+            and _quant_base(a["quant"]) == _quant_base(b["quant"]))
+
+
 def pick_story(records: Sequence[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
     """The headline pair: a PASS and a FAIL record of the same base model,
     measured on the same machine, engine and quant, so that only the build
@@ -581,13 +615,35 @@ def pick_story(records: Sequence[Dict[str, Any]]) -> Tuple[Optional[Dict[str, An
                 continue
             if _base_name(good["display_name"]) != _base_name(bad["display_name"]):
                 continue
-            if any(good[key] != bad[key] for key in ("hardware", "engine", "quant")):
+            if not _same_setup(good, bad):
                 continue
             gap = abs(math.log(_coding(good) / _coding(bad)))
             key = (gap, good["slug"], bad["slug"])
             if best is None or key < best[0]:
                 best = (key, good, bad)
     return (best[1], best[2]) if best else (None, None)
+
+
+def pick_fix(records: Sequence[Dict[str, Any]], bad: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A PASS record that proves ``bad`` was repaired: the same repository, base model,
+    machine, engine and quant, so only the build differs.  The first in display order
+    (newest, then fastest) wins.  Returns the record, or None."""
+    fixed = [rec for rec in records
+             if rec is not bad and rec["verdict"] == "PASS"
+             and _publisher(rec["model_id"]) and _publisher(rec["model_id"]) == _publisher(bad["model_id"])
+             and _base_name(rec["display_name"]) == _base_name(bad["display_name"])
+             and _same_setup(rec, bad)]
+    ordered = sort_records(fixed)
+    return ordered[0] if ordered else None
+
+
+def _null_tool_cases(rec: Dict[str, Any]) -> Tuple[int, int]:
+    """(tool-calling cases that failed without a tool_calls object, tool-calling cases).
+    The two restraint cases and the forced canary are not tool-calling cases."""
+    tool = [case for case in rec.get("cases", []) if case.get("category") not in ("restraint", "canary")]
+    missing = [case for case in tool
+               if not case.get("passed") and NULL_CALLS_RE.search(str(case.get("reason", "")))]
+    return len(missing), len(tool)
 
 
 def _mentions_null_calls(rec: Dict[str, Any]) -> bool:
@@ -648,17 +704,41 @@ def tagline(records: Sequence[Dict[str, Any]]) -> str:
     return '%sresults for local LLM configurations (model build, quant and engine) under tool_choice="auto": not just tok/s.' % where
 
 
+def _all_harness(records: Sequence[Dict[str, Any]]) -> bool:
+    return bool(records) and all(rec.get("measurement_mode") == "12case-harness" for rec in records)
+
+
+def comparability_text(records: Sequence[Dict[str, Any]]) -> str:
+    """How far pass counts may be compared, said honestly for whatever was measured."""
+    if _all_harness(records):
+        unmeasured = sum(1 for rec in records if _coding(rec) is None)
+        text = ("Every record was measured with the same 12-case harness, so probe pass counts are directly "
+                "comparable between rows. Throughput comes from separate benchmark sessions")
+        if unmeasured:
+            text += " and %d of %d records have no measured coding tok/s" % (unmeasured, len(records))
+        return text + ", so the order of the table is a reading aid and not a speed ranking."
+    return ("Records were probed with different case counts (12-case harness versus hand-run probes), so pass "
+            "counts are not directly comparable between rows. This is an initial investigation, not a "
+            "calibrated benchmark.")
+
+
 def hero_copy(good: Dict[str, Any], bad: Dict[str, Any]) -> str:
     same = ["Same base model"]
     if good["engine"] == bad["engine"]:
         same.append("same %s engine" % esc(bad["engine"]))
     same.append("same Mac" if bad["platform"] == "apple-silicon" else "same machine")
     first = ", ".join(same) + "."
-    if bad["passed_cases"] == 0 and _mentions_null_calls(bad):
+    missing, tool = _null_tool_cases(bad)
+    if bad["passed_cases"] == 0 and missing:
         second = ('Under <code>tool_choice="auto"</code>, one build passed %s/%s probes while the other '
                   "returned zero tool calls (%s/%s observed)." % (
                       fmt(good["passed_cases"]), fmt(good["total_cases"]),
                       fmt(bad["passed_cases"]), fmt(bad["total_cases"])))
+    elif missing and missing == tool:
+        second = ('Under <code>tool_choice="auto"</code>, one build passed %s/%s probes while the other '
+                  "passed %s/%s and parsed %d of %d tool calls." % (
+                      fmt(good["passed_cases"]), fmt(good["total_cases"]),
+                      fmt(bad["passed_cases"]), fmt(bad["total_cases"]), tool - missing, tool))
     else:
         second = ('Under <code>tool_choice="auto"</code>, one build passed %s/%s probes while the other '
                   "passed %s/%s." % (fmt(good["passed_cases"]), fmt(good["total_cases"]),
@@ -666,26 +746,60 @@ def hero_copy(good: Dict[str, Any], bad: Dict[str, Any]) -> str:
     return first + " " + second
 
 
-def held_rows(good: Dict[str, Any], bad: Dict[str, Any]) -> List[Tuple[str, str]]:
+def _variant_label(rec: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> str:
+    """The build name inside a display name's parenthetical, less its publisher when that is
+    the publisher ``context`` already names ("OBLITERATUS V13 @6c732bc1" beside an OBLITERATUS
+    failure reads as "V13 @6c732bc1")."""
+    display = rec["display_name"]
+    label = display[display.rfind("(") + 1:-1] if "(" in display and display.endswith(")") else display
+    publisher = short_name(rec)
+    if (context is not None and publisher and publisher == short_name(context)
+            and label.startswith(publisher + " ")):
+        label = label[len(publisher) + 1:]
+    return label.strip() or display
+
+
+def fix_text(fix: Dict[str, Any], bad: Dict[str, Any]) -> str:
+    """One line on the record that proved ``bad`` was repaired.  Only facts the two records
+    carry: its build name, its pass count, how many identical runs, and the chat template
+    SHA-256 when both records measured the same one."""
+    text = "%s passed %s/%s" % (_variant_label(fix, bad), fmt(fix["passed_cases"]), fmt(fix["total_cases"]))
+    runs = fix.get("repeat_runs")
+    if _is_int(runs) and runs > 1:
+        text += " in %d of %d runs" % (runs, runs)
+    template_sha = fix.get("chat_template_sha256")
+    if isinstance(template_sha, str) and template_sha and template_sha == bad.get("chat_template_sha256"):
+        text += ", identical chat template SHA256 %s" % template_sha
+    return text
+
+
+def held_rows(good: Dict[str, Any], bad: Dict[str, Any],
+              fix: Optional[Dict[str, Any]] = None) -> List[Tuple[str, str]]:
     if good.get("measurement_mode") == bad.get("measurement_mode"):
         probes = "%s for both builds" % _mode_text(good)
     else:
         probes = "%s, and %s" % (_mode_text(good), _mode_text(bad))
-    return [
+    runs = (good.get("repeat_runs"), bad.get("repeat_runs"))
+    if _is_int(runs[0]) and runs[0] > 1 and runs[0] == runs[1]:
+        probes += ", %d runs each" % runs[0]
+    rows = [
         ("Model", _base_name(good["display_name"])),
         ("Machine", bad["hardware"]),
         ("Engine", bad["engine"]),
-        ("Quant", bad["quant"]),
+        ("Quant", bad["quant"] if good["quant"] == bad["quant"] else _quant_base(bad["quant"])),
         ("Probes", probes),
-        ("Scope", SCOPE_TEXT),
     ]
+    if fix is not None:
+        rows.append(("Fix verified", fix_text(fix, bad)))
+    rows.append(("Scope", SCOPE_TEXT))
+    return rows
 
 
 def same_text(good: Dict[str, Any], bad: Dict[str, Any]) -> str:
     parts = ["Same base model"]
     if good["engine"] == bad["engine"]:
         parts.append("engine")
-    if good["quant"] == bad["quant"]:
+    if _quant_base(good["quant"]) == _quant_base(bad["quant"]):
         parts.append("quant")
     parts.append("Mac" if bad["platform"] == "apple-silicon" else "machine")
     if len(parts) > 2:
@@ -754,10 +868,13 @@ def plot_html(records: Sequence[Dict[str, Any]]) -> str:
     items: List[str] = []
     if line is not None:
         pair = esc("%s %s" % (model["good"]["slug"], model["bad"]["slug"]))
+        # The centre note sits halfway between the two story labels, wherever their pass
+        # rates put them, so it never crowds the one that moved off the bottom band.
+        middle = (_plot_y(model["good"]) + _plot_y(model["bad"])) / 2.0
         items.append('<span class="drop" data-pair="%s" style="--v:%s;top:12.5%%;height:75%%"></span>'
                      % (pair, _g(line)))
-        items.append('<p class="same" data-pair="%s" style="--v:%s;top:50%%">%s</p>'
-                     % (pair, _g(line), esc(same_text(model["good"], model["bad"]))))
+        items.append('<p class="same" data-pair="%s" style="--v:%s;top:%s">%s</p>'
+                     % (pair, _g(line), "%.2f%%" % middle, esc(same_text(model["good"], model["bad"]))))
     for rec in model["plotted"]:
         x, y = _coding(rec), _plot_y(rec)
         failed = rec["verdict"] == "FAIL"
@@ -776,9 +893,13 @@ def plot_html(records: Sequence[Dict[str, Any]]) -> str:
         rec["display_name"], display(_coding(rec)), fmt(rec["passed_cases"]), fmt(rec["total_cases"]))
         for rec in model["plotted"])
     area_style = ' style="--line-v:%s"' % _g(line) if line is not None else ""
+    # Records without a measured coding tok/s are left out rather than drawn at zero; say so.
+    unplotted = len(records) - len(model["plotted"])
+    note = ('<span class="pnote">Plotted: %d of %d configurations with measured coding tok/s</span>'
+            % (len(model["plotted"]), len(records))) if unplotted and model["plotted"] else ""
     return "\n".join([
         '<figure class="plot" aria-labelledby="plot-cap">',
-        '<figcaption id="plot-cap">Coding speed against tool-call probes passed'
+        '<figcaption id="plot-cap">Coding speed against tool-call probes passed' + note
         + ('<span class="vh">. Plotted: %s</span>' % esc(alt) if alt else "")
         + "</figcaption>",
         '<div class="pl" style="--x-desk:%d;--x-narrow:%d">' % (model["xmax"], model["xmax_narrow"]),
@@ -1004,6 +1125,12 @@ def spec_rows(rec: Dict[str, Any]) -> List[Tuple[str, str]]:
         ("Measured by", "<code>" + esc(rec.get("measurement_mode") or "n/a") + "</code>"),
         ("Tested", _time(rec["tested_at"])),
     ]
+    runs = rec.get("repeat_runs")
+    if _is_int(runs) and runs > 1:
+        rows.append(("Repeat runs", "%d consecutive, identical case outcomes" % runs))
+    template_sha = rec.get("chat_template_sha256")
+    if isinstance(template_sha, str) and template_sha:
+        rows.append(("Chat template", "<code>tokenizer.chat_template</code> SHA256 <code>" + esc(template_sha) + "</code>"))
     if rec.get("evidence_url"):
         evidence = rec["evidence_url"]
         if re.match(r"^https?://", evidence):
@@ -1055,15 +1182,18 @@ def hero_html(records: Sequence[Dict[str, Any]]) -> str:
         title = ('<span class="h-k">Coding tok/s, %s build</span>%s tok/s &#8800;<br>usable agent'
                  % (esc(short_name(bad)), esc(headline(_coding(bad)))))
         copy = hero_copy(good, bad)
-        rows = held_rows(good, bad)
+        rows = held_rows(good, bad, pick_fix(records, bad))
     elif records:
         passes = sum(1 for rec in records if rec["verdict"] == "PASS")
         fails = sum(1 for rec in records if rec["verdict"] == "FAIL")
         title = ('<span class="h-k">Local models, real hardware</span>%d configuration%s probed<br>under tool_choice="auto"'
                  % (len(records), "" if len(records) == 1 else "s"))
+        tail = (" Every record ran the same 12-case harness, so pass counts are comparable; throughput comes from "
+                "separate benchmark sessions, so this is not a like-for-like speed ranking."
+                if _all_harness(records) else
+                " Probe counts differ between records, so this is an initial investigation and not a like-for-like ranking.")
         copy = ('Each record is one tested configuration (model build, quant and engine) under '
-                '<code>tool_choice="auto"</code>. %d passed every probe and %d failed. Probe counts differ '
-                "between records, so this is an initial investigation and not a like-for-like ranking." % (passes, fails))
+                '<code>tool_choice="auto"</code>. %d passed every probe and %d failed.%s' % (passes, fails, tail))
         rows = [
             ("Records", fmt(len(records))),
             ("Machines", fmt(len(_rigs(records)))),
@@ -1236,7 +1366,9 @@ def methodology_html(records: Sequence[Dict[str, Any]]) -> str:
         "<div><dt>RAM fit</dt><dd>A model fits when <code>ram_gib &lt;= RAM * 0.78</code>. The rest is "
         "headroom for the OS and runtime.</dd></div>",
         "<div><dt>Order</dt><dd>Verdict, then newest test date, then harmonic-mean throughput. The order "
-        "is a reading aid, not a ranking: records were probed with different case counts.</dd></div>",
+        "is a reading aid, not a ranking. " + ("Every record ran the same 12-case harness."
+                                               if _all_harness(records) else
+                                               "Records were probed with different case counts.") + "</dd></div>",
         "<div><dt>Data</dt><dd>Nothing is interpolated or averaged in. Missing values show as n/a. "
         "<code>12case-harness</code> (" + count("12case-harness") + ") always covers all 12 cases. "
         "<code>manual-verified-probe</code> (" + count("manual-verified-probe") + ") lists only the probes "
@@ -1249,9 +1381,7 @@ def methodology_html(records: Sequence[Dict[str, Any]]) -> str:
         '<pre id="cli">' + esc(PROBE_CLI) + "</pre></div></div>",
         '<h3 class="m-h">The 12 cases</h3><ol class="cases">' + case_items + "</ol>",
         '<div class="honesty"><h3>What these results do and do not show</h3><ul>',
-        "<li>Records were probed with different case counts (12-case harness versus hand-run probes), so "
-        "pass counts are not directly comparable between rows. This is an initial investigation, not a "
-        "calibrated benchmark.</li>",
+        "<li>" + esc(comparability_text(records)) + "</li>",
         "<li>A failure is only attributed to the base model when a diagnosis isolates it. A broken "
         '<code>tool_choice="auto"</code> call can also come from the chat template, the parser, the quant '
         "or the engine; until that is isolated, this site records only that a failure was observed under "
@@ -1399,12 +1529,14 @@ def render_detail(rec: Dict[str, Any], records: Sequence[Dict[str, Any]], site_u
     metrics = rec["metrics"]
     mode = rec.get("measurement_mode") or "n/a"
 
+    coding = display(metrics.get("coding_tok_s"), "coding_tok_s")
+    hmean = display(metrics.get("hmean_tok_s"), "hmean_tok_s")
+    speed = ("No throughput metrics recorded." if coding == "n/a" and hmean == "n/a"
+             else "Coding %s tok/s, harmonic mean %s tok/s." % (coding, hmean))
     title = '%s: %s under tool_choice="auto" · %s' % (rec["display_name"], rec["verdict"], SITE_TITLE)
-    description = ("%s: %s, %s/%s probes passed under tool_choice=auto on %s. Engine %s, quant %s. Coding %s tok/s, "
-                   "harmonic mean %s tok/s. Tested %s." % (
-                       rec["display_name"], rec["verdict"], fmt(rec["passed_cases"]), fmt(rec["total_cases"]),
-                       rec["hardware"], rec["engine"], rec["quant"], display(metrics.get("coding_tok_s"), "coding_tok_s"),
-                       display(metrics.get("hmean_tok_s"), "hmean_tok_s"), rec["tested_at"]))
+    description = ("%s: %s, %s/%s probes passed under tool_choice=auto on %s. Engine %s, quant %s. %s Tested %s." % (
+        rec["display_name"], rec["verdict"], fmt(rec["passed_cases"]), fmt(rec["total_cases"]),
+        rec["hardware"], rec["engine"], rec["quant"], speed, rec["tested_at"]))
     summary = ("%s: %s of %s probes passed under tool_choice=auto (auto pass rate %s%%) on %s as one tested "
                "configuration (%s, %s, %s). %s"
                % (rec["verdict"], fmt(rec["passed_cases"]), fmt(rec["total_cases"]),
@@ -1419,13 +1551,14 @@ def render_detail(rec: Dict[str, Any], records: Sequence[Dict[str, Any]], site_u
         "keywords": ["local LLM", "tool calling", "tool_choice", rec["variant_type"], rec["platform"], rec["engine"]],
         "creator": _org(),
         "identifier": rec["model_id"],
-        "variableMeasured": list(metrics.keys()),
         "isAccessibleForFree": True,
         "distribution": {
             "@type": "DataDownload", "contentUrl": site_url + "/data.json",
             "encodingFormat": "application/json",
         },
     }
+    if metrics:
+        dataset["variableMeasured"] = list(metrics.keys())
     tech = {
         "@context": "https://schema.org", "@type": "TechArticle",
         "headline": '%s: tool_choice="auto" %s on %s' % (rec["display_name"], rec["verdict"], rec["hardware"]),
@@ -1527,6 +1660,12 @@ def _llm_metrics(rec: Dict[str, Any]) -> str:
 
 def render_llms_txt(records: Sequence[Dict[str, Any]], site_url: str) -> str:
     data_as_of = max((rec["tested_at"] for rec in records), default="n/a")
+    compared = ("Every record ran the same 12-case harness, so probe pass counts are directly comparable; "
+                "throughput comes from separate benchmark sessions, so the table is not a like-for-like speed "
+                "ranking."
+                if _all_harness(records) else
+                "Records use different probe counts (12-case harness versus hand-run probes), so they are not "
+                "a like-for-like ranking.")
     lines = [
         "# " + SITE_TITLE,
         "",
@@ -1534,9 +1673,9 @@ def render_llms_txt(records: Sequence[Dict[str, Any]], site_url: str) -> str:
         "measured on real hardware, not just tok/s. Data as of %s." % data_as_of,
         "",
         "Scope: " + scope_note(records) + " Each record is one tested configuration under tool_choice=\"auto\"; "
-        "a verdict is not a verdict on the base model. Records use different probe counts (12-case harness "
-        "versus hand-run probes), so they are not a like-for-like ranking. Coding tok/s comes from each model's "
-        "benchmark session, not from the probe harness, and is reported separately from probe pass rates.",
+        "a verdict is not a verdict on the base model. " + compared + " Coding tok/s comes from each model's "
+        "benchmark session, not from the probe harness, and is reported separately from probe pass rates; "
+        "records without a measured coding tok/s are not plotted.",
         "",
         "The harness defines 12 cases (single calls, parallel calls, multi-turn round trips, strict schemas, "
         "optional arguments, restraint, numeric types, ambiguous tool selection and a forced-vs-auto canary). "
@@ -1556,7 +1695,8 @@ def render_llms_txt(records: Sequence[Dict[str, Any]], site_url: str) -> str:
             variant_label(rec["variant_type"]), rec["variant_type"], rec["engine"], rec["quant"],
             rec["draft_model"], rec["tested_at"]))
         lines.append("  Hardware: %s, %s GiB RAM. Platform: %s. Reasoning effort: %s. %s." % (
-            rec["hardware"], fmt(rec["ram_gib"]), platform_label(rec["platform"]), rec["reasoning_effort"], _llm_metrics(rec)))
+            rec["hardware"], fmt(rec["ram_gib"]), platform_label(rec["platform"]), rec["reasoning_effort"],
+            _llm_metrics(rec) or "No throughput metrics recorded."))
         extra = []
         fallback = rec.get("forced_fallback_passed")
         if fallback is not None:
@@ -1678,18 +1818,19 @@ select.inp { padding-right: 6px; cursor: pointer; }
 html:not(.js) #theme { display: none; }
 
 /* ---------- hero ---------- */
-.hero .wrap { display: grid; grid-template-columns: minmax(0, 440px) minmax(0, 1fr); gap: 20px 44px; padding-top: 10px; padding-bottom: 10px; }
+.hero .wrap { display: grid; grid-template-columns: minmax(0, 440px) minmax(0, 1fr); gap: 20px 44px; padding-top: 8px; padding-bottom: 8px; }
 h1 { font: 700 52px/.95 var(--cond); letter-spacing: -.01em; }
 .h-k { display: block; margin-bottom: 8px; font: 600 11px/1.2 var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--mut); }
-.say > p { margin-top: 12px; line-height: 1.45; color: var(--ink2); }
-.held { margin-top: 12px; border-top: 1px solid var(--ink); font-size: 13px; }
-.held > div { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; padding: 2px 0; border-bottom: 1px solid var(--ln); }
+.say > p { margin-top: 10px; line-height: 1.45; color: var(--ink2); }
+.held { margin-top: 10px; border-top: 1px solid var(--ink); font-size: 13px; }
+.held > div { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; padding: 1px 0; border-bottom: 1px solid var(--ln); }
 .held dt { color: var(--mut); }
 .held dd { overflow-wrap: anywhere; }
 
 /* ---------- scatter plot ---------- */
 .plot { margin: 0; display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--ln2); padding: 10px 14px 8px; }
 .plot figcaption { font-weight: 600; font-size: 14px; }
+.pnote { display: block; margin-top: 1px; font-weight: 400; font-size: 12.5px; line-height: 1.3; color: var(--mut); }
 .pl { --xmax: var(--x-desk); position: relative; flex: 1; min-height: 205px; margin-top: 6px; padding: 0 0 38px 66px; display: flex; }
 .area { position: relative; flex: 1; min-width: 0; border-left: 1px solid var(--ink); border-bottom: 1px solid var(--ink); background-image: linear-gradient(to right, var(--grid) 1px, transparent 1px), linear-gradient(to bottom, var(--grid) 1px, transparent 1px); background-size: calc(100% * 10 / var(--xmax)) 100%, 100% 12.5%; }
 .yl { position: absolute; left: 0; font-size: 12.5px; line-height: 16px; color: var(--mut); }
@@ -1702,7 +1843,9 @@ h1 { font: 700 52px/.95 var(--cond); letter-spacing: -.01em; }
 .pt.no { border-radius: 0; transform: rotate(45deg); background: var(--bad); }
 .lbl { position: absolute; left: calc(100% * var(--v) / var(--xmax)); font-size: 13px; line-height: 1.3; white-space: nowrap; background: var(--bg); }
 .lbl b { display: block; font: 700 19px/1.15 var(--cond); }
-.lbl.le { transform: translate(-100%, -50%); text-align: right; padding-right: 16px; }
+/* A label's box ends clear of its own marker (the FAIL diamond reaches 9.9px left of centre): the text
+   keeps its 16px distance because the padding shrinks by the same amount the box moves. */
+.lbl.le { transform: translate(calc(-100% - 11px), -50%); text-align: right; padding-right: 5px; }
 .lbl.be { transform: translate(-60%, 12px); }
 .lbl.no { color: var(--bad); }
 .lbl.no b { font-size: 30px; line-height: 1; }
@@ -1713,15 +1856,15 @@ h1 { font: 700 52px/.95 var(--cond); letter-spacing: -.01em; }
 /* ---------- leaderboard ---------- */
 #leaderboard { border-top: 1px solid var(--ln); }
 #leaderboard .wrap { padding-top: 0; padding-bottom: 52px; }
-.bar { display: flex; align-items: flex-end; gap: 14px; padding-top: 6px; }
+.bar { display: flex; align-items: flex-end; gap: 14px; padding-top: 4px; }
 .more { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; min-width: 0; }
 .f-search { flex: 1 1 160px; max-width: 520px; }
 .f-engine { width: 132px; }
 .more-b { display: none; }
-.st { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 2px 0; font-size: 13px; color: var(--mut); min-height: 19.5px; }
+.st { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 1px 0; font-size: 13px; color: var(--mut); min-height: 19.5px; }
 .r { text-align: right; }
 .hd, .row { gap: 0 14px; }
-.hd { display: grid; align-items: end; padding: 4px 0 6px; font-size: 12px; line-height: 1.3; color: var(--mut); border-bottom: 1px solid var(--ink); }
+.hd { display: grid; align-items: end; padding: 3px 0 5px; font-size: 12px; line-height: 1.3; color: var(--mut); border-bottom: 1px solid var(--ink); }
 .rig { display: flex; flex-wrap: wrap; gap: 0 14px; align-items: baseline; margin: 0; padding: 4px 10px; background: var(--ink); color: var(--bg); font-size: 13px; }
 .rig b { font: 700 16px/1.3 var(--cond); }
 .rig-empty { margin: 0; padding: 14px 10px; border-bottom: 1px solid var(--ln2); color: var(--mut); }
@@ -1932,11 +2075,11 @@ pre.raw { background: var(--sf); border: 1px solid var(--ln); padding: 10px 12px
   .lbl { font-size: 12px; }
   .lbl b { font-size: 17px; }
   .lbl.no b { font-size: 26px; }
-  /* Right-hand labels are anchored to the right edge and capped so that, by construction, their box can
-     never cross the dashed line or leave the plot: left edge >= line + 8px.  Long text wraps instead. */
-  .lbl.be { left: auto; right: 6px; transform: translateY(-50%); text-align: right; white-space: normal; overflow-wrap: anywhere; max-width: calc(100% - (100% * var(--line-v, 0) / var(--xmax)) - 14px); }
-  /* Left-hand labels end at their point and can never start left of the plot. */
-  .lbl.le { white-space: normal; overflow-wrap: anywhere; max-width: calc(100% * var(--v) / var(--xmax)); }
+  /* Right-hand labels hang below their marker instead of over it: there is no room to its right, and the
+     marker would otherwise vanish under the label's opaque background. */
+  .lbl.be { left: auto; right: 6px; transform: translateY(10px); text-align: right; white-space: normal; overflow-wrap: anywhere; max-width: calc(100% - (100% * var(--line-v, 0) / var(--xmax)) - 14px); }
+  /* Left-hand labels end at their point and can never start left of the plot (11px = the marker clearance). */
+  .lbl.le { white-space: normal; overflow-wrap: anywhere; max-width: calc(100% * var(--v) / var(--xmax) - 11px); }
   .same { width: 130px; white-space: normal; }
 }
 
@@ -2059,10 +2202,13 @@ APP_JS = r"""/* Local Tool Bench: progressive enhancement for the leaderboard an
 
     /* A label that would run into an earlier label, the dashed line or the centre note is hidden; its
        point stays and the table row right below carries the same figures.  The stylesheet already keeps
-       the labels apart, so this only guards unusual data or widths. */
+       the labels apart, so this only guards unusual data or widths.  A label hidden this way is let back
+       in on the next pass, so a momentary narrow viewport never loses it for good; the filters own
+       `hidden` for every label that is not plotted. */
     function clearLabelCollisions() {
       if (!plot) { return; }
       var kept = [];
+      $$(".lbl[data-collision]", plot).forEach(function (label) { label.hidden = false; });
       $$(".drop, .same", plot).forEach(function (el) { if (!el.hidden) { kept.push(el.getBoundingClientRect()); } });
       $$(".lbl", plot).forEach(function (label) {
         label.removeAttribute("data-collision");
@@ -2080,7 +2226,11 @@ APP_JS = r"""/* Local Tool Bench: progressive enhancement for the leaderboard an
       if (!plot) { return; }
       var shown = {};
       visible.forEach(function (slug) { shown[slug] = true; });
-      $$("[data-slug]", plot).forEach(function (el) { el.hidden = !shown[el.getAttribute("data-slug")]; });
+      $$("[data-slug]", plot).forEach(function (el) {
+        var shownHere = !!shown[el.getAttribute("data-slug")];
+        el.hidden = !shownHere;
+        if (!shownHere) { el.removeAttribute("data-collision"); }  // only the collision guard may un-hide a label
+      });
       $$("[data-pair]", plot).forEach(function (el) {
         var pair = el.getAttribute("data-pair").split(" ");
         el.hidden = !(shown[pair[0]] && shown[pair[1]]);
@@ -2228,6 +2378,8 @@ def render_site(records: Sequence[Dict[str, Any]], site_url: str) -> Dict[str, s
         "llms.txt": render_llms_txt(records, site_url),
         "robots.txt": render_robots(site_url),
         "sitemap.xml": render_sitemap(records, site_url),
+        # GitHub Pages must serve the directory untouched: no Jekyll pass over it.
+        ".nojekyll": "",
         "style.css": STYLE_CSS,
         "app.js": APP_JS,
     }

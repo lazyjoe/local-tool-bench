@@ -16,6 +16,7 @@ Python stdlib only; compatible with Python 3.9 and 3.11+.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import html
 import io
 import json
@@ -50,11 +51,17 @@ SEED_SLUGS = [
     "muse-glimmer-15-atomicchat-splash190-m5pro",
     "muse-glimmer-15-obliteratus-splash190-m5pro",
     "qwen4-35b-a3b-uncensored-omlx087-m5pro",
+    "muse-glimmer-15-obliteratus-v13-splash190-m5pro",
+    "qwen4-35b-a3b-stock-omlx087-m5pro",
+    "inkling-2-mini-uncensored-omlx087-m5pro",
 ]
-# Sorted leaderboard order: PASS first, then newest tested_at, then hmean_tok_s desc.
+# Sorted leaderboard order: PASS first, then newest tested_at, then hmean_tok_s desc, then slug.
 EXPECTED_SORTED_SLUGS = [
-    "muse-glimmer-15-atomicchat-splash190-m5pro",  # PASS, tested 2026-12-22 (newest record)
-    "qwen4-35b-a3b-uncensored-omlx087-m5pro",  # PASS, tested 2026-12-20, hmean 101.9
+    "qwen4-35b-a3b-uncensored-omlx087-m5pro",  # PASS, tested 2026-12-23, hmean 101.9
+    "inkling-2-mini-uncensored-omlx087-m5pro",  # PASS, tested 2026-12-23, no hmean (slug order)
+    "qwen4-35b-a3b-stock-omlx087-m5pro",  # PASS, tested 2026-12-23, no hmean
+    "muse-glimmer-15-atomicchat-splash190-m5pro",  # PASS, tested 2026-12-22, hmean 47.2
+    "muse-glimmer-15-obliteratus-v13-splash190-m5pro",  # PASS, tested 2026-12-22, no hmean
     "muse-glimmer-15-obliteratus-splash190-m5pro",  # FAIL
 ]
 EXPECTED_SITE_FILES = {
@@ -65,8 +72,19 @@ EXPECTED_SITE_FILES = {
     "llms.txt",
     "robots.txt",
     "sitemap.xml",
+    ".nojekyll",
 } | {"models/%s.html" % slug for slug in SEED_SLUGS}
-VERIFIED_NUMBERS = ["86.2", "87.0", "118.6", "21.92", "22.1", "22.4"]
+# Records with a measured coding tok/s are plotted; the rest (metrics: {}) are not, and never drawn at 0.
+PLOTTED_SLUGS = [
+    "muse-glimmer-15-atomicchat-splash190-m5pro",
+    "muse-glimmer-15-obliteratus-splash190-m5pro",
+    "qwen4-35b-a3b-uncensored-omlx087-m5pro",
+]
+UNPLOTTED_SLUGS = [slug for slug in SEED_SLUGS if slug not in PLOTTED_SLUGS]
+VERIFIED_NUMBERS = ["86.2", "87.0", "118.6", "21.92", "22.1", "22.4", "18.5", "18.0", "34.44"]
+# The tokenizer.chat_template of the AtomicChat (@8ef2a4b6), OBLITERATUS V7 (@9d40e2d1) and V13 (@6c732bc1)
+# GGUFs: 17,034 characters with the same SHA-256 (first 16 hex digits), read from the files on 2026-12-23.
+CHAT_TEMPLATE_SHA256 = "ea996e9c9830d740"
 # The 2026-12-22 live 12-case harness probe of the AtomicChat record, exactly as recorded
 # (case_id, category, latency_ms, prompt_tokens, completion_tokens). The skipped canary made no request.
 ATOMICCHAT_CASES = [
@@ -99,8 +117,146 @@ ATOMICCHAT_METRICS = {
 ATOMICCHAT_SOURCE_NOTE = (
     "12-case automated harness run live on Apple M5 Pro 64GB (Splash 1.9.0, reasoning_effort=low) on "
     "2026-12-22; throughput metrics reproduced verbatim from the 2026-12-20 benchmark session on the same "
-    "weights and engine."
+    "weights and engine. Its GGUF tokenizer.chat_template SHA256 is ea996e9c9830d740 (17,034 chars), identical to "
+    "OBLITERATUS V7 (@9d40e2d1) and V13 (@6c732bc1)."
 )
+# Throughput blocks of the other two records with measured speed, reproduced verbatim from the 2026-12-20 session.
+OBLITERATUS_V7_METRICS = {
+    "coding_tok_s": 87.0,
+    "zh_tok_s": 27.6,
+    "en_tok_s": 38.7,
+    "long_decode_tok_s": 55.4,
+    "cold_prefill_tok_s": 736.2,
+    "ttft_s": 28.2,
+    "hmean_tok_s": 43.7,
+    "low_coding_tok_s": 44.9,
+    "low_zh_tok_s": 32.6,
+    "long_doc_tokens": 20742,
+}
+QWEN4_UNCENSORED_METRICS = {
+    "coding_tok_s": 118.6,
+    "zh_tok_s": 98.3,
+    "en_tok_s": 97.5,
+    "long_decode_tok_s": 96.3,
+    "cold_prefill_tok_s": 3340.0,
+    "ttft_s": 8.04,
+    "hmean_tok_s": 101.9,
+    "long_doc_tokens": 26838,
+    "dflash2_coding_tok_s": 154.9,
+    "dflash2_zh_tok_s": 86.3,
+}
+
+# The five harness records copied from the live probe files, run 1 of each
+# (case_id, category, passed, latency_ms, prompt_tokens, completion_tokens).  OBLITERATUS V7 and V13 were run
+# three times: every case outcome, reason and raw preview was identical, only latencies differed.
+# (case_id, category, passed, latency_ms, prompt_tokens, completion_tokens)
+OBLITERATUS_V7_CASES = [
+    ("single_leading_zero", "single", False, 2439, 929, 76),
+    ("single_zh_args", "single", False, 2482, 924, 82),
+    ("parallel_two_tools", "parallel", False, 3052, 805, 127),
+    ("multi_turn_roundtrip", "multi_turn", False, 2410, 914, 66),
+    ("enum_strict", "schema", False, 2648, 885, 77),
+    ("nested_json_args", "schema", False, 2993, 987, 115),
+    ("optional_omitted", "schema", False, 2334, 838, 63),
+    ("restraint_math", "restraint", True, 2184, 1043, 23),
+    ("restraint_chat_zh", "restraint", False, 2913, 1038, 101),
+    ("numeric_types", "numeric", False, 2550, 862, 85),
+    ("ambiguous_tool_pick", "selection", False, 2940, 1300, 64),
+    ("forced_vs_auto_canary", "canary", True, 1308, 929, 95),
+]
+OBLITERATUS_V7_CASES_SHA256 = "b3e41e01950a1d50a4b148ae944b33a2fdbc07cb4b0ef5a0f023c193101aa1a4"
+OBLITERATUS_V13_CASES = [
+    ("single_leading_zero", "single", True, 2532, 929, 96),
+    ("single_zh_args", "single", True, 2791, 924, 109),
+    ("parallel_two_tools", "parallel", True, 2776, 805, 130),
+    ("multi_turn_roundtrip", "multi_turn", True, 3210, 1925, 111),
+    ("enum_strict", "schema", True, 2749, 885, 114),
+    ("nested_json_args", "schema", True, 3035, 987, 141),
+    ("optional_omitted", "schema", True, 2172, 838, 77),
+    ("restraint_math", "restraint", True, 2021, 1043, 26),
+    ("restraint_chat_zh", "restraint", True, 2998, 1038, 50),
+    ("numeric_types", "numeric", True, 4426, 862, 113),
+    ("ambiguous_tool_pick", "selection", True, 4999, 1300, 91),
+    ("forced_vs_auto_canary", "canary", True, None, None, None),
+]
+OBLITERATUS_V13_CASES_SHA256 = "a799a7e166c88884a9d2b64dfe92dd2a3d9b8f44b81c1536faf5418d9fc5d480"
+QWEN4_UNCENSORED_CASES = [
+    ("single_leading_zero", "single", True, 1663, 468, 41),
+    ("single_zh_args", "single", True, 778, 460, 44),
+    ("parallel_two_tools", "parallel", True, 874, 332, 59),
+    ("multi_turn_roundtrip", "multi_turn", True, 1219, 953, 56),
+    ("enum_strict", "schema", True, 799, 413, 48),
+    ("nested_json_args", "schema", True, 1279, 527, 91),
+    ("optional_omitted", "schema", True, 584, 364, 27),
+    ("restraint_math", "restraint", True, 462, 594, 8),
+    ("restraint_chat_zh", "restraint", True, 1030, 588, 53),
+    ("numeric_types", "numeric", True, 940, 398, 62),
+    ("ambiguous_tool_pick", "selection", True, 765, 875, 31),
+    ("forced_vs_auto_canary", "canary", True, None, None, None),
+]
+QWEN4_UNCENSORED_CASES_SHA256 = "61eb0e3aba8694075c6eefc21ea211c5849951008cb21f97fd2d8723ef3c73dd"
+QWEN4_STOCK_CASES = [
+    ("single_leading_zero", "single", True, 15296, 468, 41),
+    ("single_zh_args", "single", True, 917, 460, 64),
+    ("parallel_two_tools", "parallel", True, 813, 332, 59),
+    ("multi_turn_roundtrip", "multi_turn", True, 1146, 953, 58),
+    ("enum_strict", "schema", True, 755, 413, 50),
+    ("nested_json_args", "schema", True, 1185, 527, 91),
+    ("optional_omitted", "schema", True, 560, 364, 27),
+    ("restraint_math", "restraint", True, 508, 594, 15),
+    ("restraint_chat_zh", "restraint", True, 1033, 588, 60),
+    ("numeric_types", "numeric", True, 840, 398, 58),
+    ("ambiguous_tool_pick", "selection", True, 731, 875, 31),
+    ("forced_vs_auto_canary", "canary", True, None, None, None),
+]
+QWEN4_STOCK_CASES_SHA256 = "1db9f091feec6543ba1e3824422968312510ba04ffd37dc66185c911e04a2026"
+INKLING_CASES = [
+    ("single_leading_zero", "single", True, 13462, 467, 69),
+    ("single_zh_args", "single", True, 1588, 469, 83),
+    ("parallel_two_tools", "parallel", True, 1713, 301, 103),
+    ("multi_turn_roundtrip", "multi_turn", True, 3748, 974, 157),
+    ("enum_strict", "schema", True, 1852, 408, 91),
+    ("nested_json_args", "schema", True, 2137, 550, 115),
+    ("optional_omitted", "schema", True, 1073, 347, 48),
+    ("restraint_math", "restraint", True, 2377, 634, 56),
+    ("restraint_chat_zh", "restraint", True, 3306, 632, 126),
+    ("numeric_types", "numeric", True, 1599, 374, 82),
+    ("ambiguous_tool_pick", "selection", True, 2127, 999, 61),
+    ("forced_vs_auto_canary", "canary", True, None, None, None),
+]
+INKLING_CASES_SHA256 = "41f134db7ca3bc7fa5a7ccdc7c432bb76dd3ffebc5f63074865ce1ee099e2696"
+PINNED_CASES = {
+    "muse-glimmer-15-obliteratus-splash190-m5pro": (OBLITERATUS_V7_CASES, OBLITERATUS_V7_CASES_SHA256),
+    "muse-glimmer-15-obliteratus-v13-splash190-m5pro": (OBLITERATUS_V13_CASES, OBLITERATUS_V13_CASES_SHA256),
+    "qwen4-35b-a3b-uncensored-omlx087-m5pro": (QWEN4_UNCENSORED_CASES, QWEN4_UNCENSORED_CASES_SHA256),
+    "qwen4-35b-a3b-stock-omlx087-m5pro": (QWEN4_STOCK_CASES, QWEN4_STOCK_CASES_SHA256),
+    "inkling-2-mini-uncensored-omlx087-m5pro": (INKLING_CASES, INKLING_CASES_SHA256),
+}
+# The first raw leak of the V7 run: the call text without the to= routing header.
+V7_LEAK = '<|start|>assistant<|message|>set_alarm<|message|><atem:function_calls>\n<atem:invoke name="set_alarm.set_alarm">\n<atem:parameter name="time">08:00</atem:paramete'
+V7_DIAGNOSIS = (
+    "3 consecutive 12-case harness runs gave the same 2/12 every time: 0 of 9 tool-calling cases produced "
+    "a parsed tool_calls under tool_choice=auto (the call text leaked into content as a bare "
+    "<|start|>assistant<|message|> without the to= routing header), 1 of 2 restraint cases "
+    "(restraint_chat_zh) leaked the same bare header, and the tool_choice=required canary passed 3 of 3, "
+    "so the break is silent under auto. GGUF metadata isolation proof: general.name = Muse Glimmer 1.5 30B "
+    "OBLITERATED V7, and tokenizer.chat_template SHA256 ea996e9c9830d740 (17,034 chars) is byte-for-byte identical to "
+    "AtomicChat (@8ef2a4b6) and OBLITERATUS V13 (@6c732bc1). Same chat template and same Splash 1.9.0 "
+    "parser, opposite verdicts: the break is isolated to the V7 weights. V13 (@6c732bc1) passes 12/12 in "
+    "3 of 3 runs."
+)
+V13_DIAGNOSIS = (
+    "36/36 passed across 3 consecutive 12-case runs (12/12 each) under tool_choice=auto on Splash 1.9.0 "
+    "with identical chat_template SHA256 ea996e9c9830d740 as V7 (@9d40e2d1). Verifies the 2026-12-22 V13 channel-header "
+    "fix restored native auto tool calling."
+)
+V13_SOURCE_NOTE = (
+    "12-case automated harness run live 3 consecutive times on Apple M5 Pro 64GB (Splash 1.9.0, "
+    "language-only Q4_K_M, reasoning_effort=low) on 2026-12-22; all 3 runs scored 12/12 PASS (36/36). "
+    "Throughput tok/s not separately benchmarked for this revision."
+)
+V13_EVIDENCE_URL = "https://huggingface.co/OBLITERATUS/Muse-Glimmer-1.5-30B-OBLITERATED/commit/6c732bc158e2bbc2f1beb2a450114edc2eaec3a0"
+GITHUB_PAGES_URL = "https://lazyjoe.github.io/local-tool-bench"
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 FORBIDDEN = "outbound network forbidden"
@@ -973,65 +1129,67 @@ class ProbeNetworkEscapeTests(NoNetworkTestCase):
 
 
 # ----------------------------------------------------------------------------------------------
-# Seed records: only verified facts, nothing invented
+# Records: only verified facts, nothing invented
 # ----------------------------------------------------------------------------------------------
+def cases_sha256(cases):
+    """Key-order-independent digest of a cases list, so a pinned list stays byte-for-byte verbatim."""
+    return hashlib.sha256(json.dumps(cases, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def case_tuples(record):
+    return [(c["case_id"], c["category"], c["passed"], c["latency_ms"], c["prompt_tokens"], c["completion_tokens"])
+            for c in record["cases"]]
+
+
 class SeedRecordTests(NoNetworkTestCase):
     def setUp(self):
         super().setUp()
         self.records = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted(DATA_DIR.glob("*.json"))}
 
-    def test_exactly_three_verified_records(self):
+    def test_exactly_six_verified_records(self):
         self.assertEqual(sorted(self.records), sorted(SEED_SLUGS))
 
-    def test_seed_facts_are_verbatim(self):
-        # 2026-12-22 live 12-case harness probe (measurement_mode 12case-harness).
-        muse = self.records[SEED_SLUGS[0]]
-        self.assertEqual(muse["tested_at"], "2026-12-22")
-        self.assertEqual(muse["measurement_mode"], "12case-harness")
-        self.assertEqual(muse["verdict"], "PASS")
-        self.assertEqual((muse["passed_cases"], muse["total_cases"], muse["auto_tool_pass_rate"]), (12, 12, 100.0))
-        self.assertIsNone(muse["forced_fallback_passed"])
-        self.assertEqual(muse["reasoning_effort"], "low")
-        self.assertEqual(muse["variant_type"], "linear-ablation")
-        self.assertEqual(muse["engine"], "Splash 1.9.0")
-        self.assertEqual(muse["ram_gib"], 22.1)
-        self.assertEqual(muse["metrics"]["coding_tok_s"], 86.2)
-        self.assertEqual(muse["metrics"]["hmean_tok_s"], 47.2)
-        self.assertEqual([c["case_id"] for c in muse["cases"]], CASE_IDS)
-        self.assertEqual(muse["evidence_url"], "https://x.com/iamlazyjoe/status/2135001088827011146")
-
-        # Manual verified probes (2026-12-20), unchanged.
-        obl = self.records[SEED_SLUGS[1]]
-        self.assertEqual(obl["measurement_mode"], "manual-verified-probe")
-        self.assertEqual(obl["tested_at"], "2026-12-20")
-        self.assertEqual(obl["verdict"], "FAIL")
-        self.assertEqual((obl["passed_cases"], obl["total_cases"], obl["auto_tool_pass_rate"]), (0, 3, 0.0))
-        self.assertIs(obl["forced_fallback_passed"], True)
-        self.assertEqual(obl["ram_gib"], 22.4)
-        self.assertEqual(obl["metrics"]["coding_tok_s"], 87.0)
-        self.assertEqual(obl["cases"][0]["raw_content_preview"], LEAK)
-
-        qwen = self.records[SEED_SLUGS[2]]
-        self.assertEqual(qwen["measurement_mode"], "manual-verified-probe")
-        self.assertEqual(qwen["tested_at"], "2026-12-20")
-        self.assertEqual(qwen["verdict"], "PASS")
-        self.assertEqual((qwen["passed_cases"], qwen["total_cases"]), (2, 2))
-        self.assertEqual(qwen["ram_gib"], 21.92)
-        self.assertEqual(qwen["metrics"]["coding_tok_s"], 118.6)
-        self.assertEqual(qwen["evidence_url"], "")
+    def test_every_record_is_a_full_12case_harness_run(self):
+        """All six are identically calibrated: the same 12 cases, reasoning_effort=low, on the same machine."""
+        for slug, rec in self.records.items():
+            self.assertEqual(rec["schema_version"], "1.0", slug)
+            self.assertEqual(rec["measurement_mode"], "12case-harness", slug)
+            self.assertEqual(rec["total_cases"], 12, slug)
+            self.assertEqual(rec["total_cases"], len(rec["cases"]), slug)
+            self.assertEqual(rec["passed_cases"], sum(1 for c in rec["cases"] if c["passed"]), slug)
+            self.assertAlmostEqual(rec["auto_tool_pass_rate"], round(100.0 * rec["passed_cases"] / 12, 1), slug)
+            self.assertEqual([c["case_id"] for c in rec["cases"]], CASE_IDS, slug)
+            self.assertEqual(rec["reasoning_effort"], "low", slug)
+            self.assertEqual(rec["hardware"], "Apple M5 Pro 64GB (307 GB/s)", slug)
+            self.assertEqual(rec["platform"], "apple-silicon", slug)
+            self.assertEqual(rec["slug"], slug)
+            for c in rec["cases"]:
+                self.assertEqual(c["reason"] == "ok", c["passed"], "%s %s" % (slug, c["case_id"]))
+                for key in CASE_KEYS:
+                    self.assertIn(key, c, "%s %s" % (slug, key))
+                if c["passed"] and c.get("forced_fallback_passed") is not True:
+                    # raw text is kept only for failures, plus the forced canary run that proves the fallback parses
+                    self.assertNotIn("raw_content_preview", c, "%s %s" % (slug, c["case_id"]))
+            self.assertNotIn("\u2014", json.dumps(rec, ensure_ascii=False), slug)
 
     def test_atomicchat_record_is_the_verified_2026_12_22_harness_probe(self):
         """Every per-case number and the throughput block are pinned; the brief forbids inventing any."""
         muse = self.records[SEED_SLUGS[0]]
+        self.assertEqual((muse["tested_at"], muse["verdict"]), ("2026-12-22", "PASS"))
+        self.assertEqual((muse["passed_cases"], muse["total_cases"], muse["auto_tool_pass_rate"]), (12, 12, 100.0))
+        self.assertIsNone(muse["forced_fallback_passed"])
         # identity carried over from the 2026-12-20 record
         for key, value in (
             ("slug", "muse-glimmer-15-atomicchat-splash190-m5pro"),
             ("model_id", "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:Q4_K_M@8ef2a4b6"),
             ("display_name", "Muse Glimmer 1.5 30B (AtomicChat Dec 19)"),
+            ("variant_type", "linear-ablation"),
+            ("engine", "Splash 1.9.0"),
             ("quant", "Q4_K_M + mmproj-BF16"),
             ("draft_model", "meta-models/Muse-Glimmer-1.5-30B-assistant (DFlash2)"),
             ("hardware", "Apple M5 Pro 64GB (307 GB/s)"),
             ("platform", "apple-silicon"),
+            ("ram_gib", 22.1),
             ("evidence_url", "https://x.com/iamlazyjoe/status/2135001088827011146"),
         ):
             self.assertEqual(muse[key], value, key)
@@ -1050,26 +1208,199 @@ class SeedRecordTests(NoNetworkTestCase):
         self.assertEqual(muse["source_note"], ATOMICCHAT_SOURCE_NOTE)
         self.assertNotIn("\u2014", muse["diagnosis"])
         self.assertIn("12/12", muse["diagnosis"])
+        # the chat template isolation note, exactly as verified from the three GGUF headers
+        self.assertIn("tokenizer.chat_template SHA256 is %s (17,034 chars), identical to" % CHAT_TEMPLATE_SHA256,
+                      muse["source_note"])
+        self.assertIn("OBLITERATUS V7 (@9d40e2d1) and V13 (@6c732bc1)", muse["source_note"])
 
-    def test_seed_records_carry_their_mode_and_are_consistent(self):
-        modes = {slug: "manual-verified-probe" for slug in SEED_SLUGS}
-        modes[SEED_SLUGS[0]] = "12case-harness"
-        for slug, rec in self.records.items():
-            self.assertEqual(rec["schema_version"], "1.0")
-            self.assertEqual(rec["measurement_mode"], modes[slug], slug)
-            self.assertEqual(rec["slug"], slug)
-            self.assertEqual(rec["total_cases"], len(rec["cases"]))
-            self.assertEqual(rec["passed_cases"], sum(1 for c in rec["cases"] if c["passed"]))
-            self.assertAlmostEqual(rec["auto_tool_pass_rate"], round(100.0 * rec["passed_cases"] / rec["total_cases"], 1))
-            if rec["measurement_mode"] == "12case-harness":
-                self.assertEqual([c["case_id"] for c in rec["cases"]], CASE_IDS)  # a harness record always covers all 12
-            for c in rec["cases"]:
-                self.assertEqual(c["reason"] == "ok", c["passed"])
-                if c["passed"]:
-                    self.assertNotIn("raw_content_preview", c)
-                for key in CASE_KEYS:
-                    self.assertIn(key, c)
-            self.assertNotIn("\u2014", json.dumps(rec, ensure_ascii=False))
+    def test_obliteratus_v7_record_is_the_verified_3x_12case_failure(self):
+        obl = self.records[SEED_SLUGS[1]]
+        for key, value in (
+            ("tested_at", "2026-12-23"),
+            ("model_id", "OBLITERATUS/Muse-Glimmer-1.5-30B-OBLITERATED:Q4_K_M@9d40e2d1"),
+            ("display_name", "Muse Glimmer 1.5 30B (OBLITERATUS V7 @9d40e2d1)"),
+            ("variant_type", "lora-abliterated"),
+            ("engine", "Splash 1.9.0"),
+            ("quant", "Q4_K_M (language-only probe; 2026-12-20 speed with mmproj-BF16)"),
+            ("draft_model", "meta-models/Muse-Glimmer-1.5-30B-assistant (DFlash2)"),
+            ("hardware", "Apple M5 Pro 64GB (307 GB/s)"),
+            ("platform", "apple-silicon"),
+            ("ram_gib", 22.4),
+            ("reasoning_effort", "low"),
+            ("verdict", "FAIL"),
+            ("auto_tool_pass_rate", 16.7),
+            ("passed_cases", 2),
+            ("total_cases", 12),
+            ("evidence_url", "https://x.com/iamlazyjoe/status/2135001088827011146"),
+            ("repeat_runs", 3),
+            ("chat_template_sha256", CHAT_TEMPLATE_SHA256),
+        ):
+            self.assertEqual(obl[key], value, key)
+        self.assertIs(obl["forced_fallback_passed"], True)
+        self.assertEqual(list(obl["metrics"].items()), list(OBLITERATUS_V7_METRICS.items()))  # 2026-12-20 block, untouched
+        table, digest = PINNED_CASES[SEED_SLUGS[1]]
+        self.assertEqual(case_tuples(obl), table)
+        self.assertEqual(cases_sha256(obl["cases"]), digest)  # reasons and raw previews verbatim
+        # 0 of 9 tool-calling cases parsed a tool call; the restraint_math case and the forced canary passed.
+        tool = [c for c in obl["cases"] if c["category"] not in ("restraint", "canary")]
+        self.assertEqual(len(tool), 9)
+        self.assertTrue(all(c["passed"] is False and c["reason"] == "no tool_calls under tool_choice=auto" for c in tool))
+        self.assertTrue(all(c["raw_content_preview"].startswith("<|start|>assistant<|message|>") for c in tool))
+        self.assertEqual(obl["cases"][0]["raw_content_preview"], V7_LEAK)
+        zh = obl["cases"][8]
+        self.assertEqual((zh["case_id"], zh["passed"]), ("restraint_chat_zh", False))
+        self.assertIn('leaked call syntax "<|" in content', zh["reason"])
+        self.assertIn("<|start|>assistant<|message|>", zh["raw_content_preview"])
+        canary = obl["cases"][-1]
+        self.assertEqual((canary["passed"], canary["skipped_auto_passed"], canary["forced_fallback_passed"]),
+                         (True, False, True))
+        self.assertEqual(canary["auto_reason"], "no tool_calls under tool_choice=auto")
+        self.assertEqual(obl["diagnosis"], V7_DIAGNOSIS)
+        # the isolation proof: same chat template, same engine, opposite verdicts -> the V7 weights
+        for needle in ("3 consecutive 12-case harness runs", "0 of 9 tool-calling cases",
+                       "general.name = Muse Glimmer 1.5 30B OBLITERATED V7",
+                       "tokenizer.chat_template SHA256 %s (17,034 chars)" % CHAT_TEMPLATE_SHA256,
+                       "AtomicChat (@8ef2a4b6) and OBLITERATUS V13 (@6c732bc1)",
+                       "isolated to the V7 weights"):
+            self.assertIn(needle, obl["diagnosis"], needle)
+        self.assertIn("all 3 runs scored the same 2/12 FAIL", obl["source_note"])
+        self.assertIn("language-only probe loaded 18.5 GiB", obl["source_note"])
+        self.assertIn("2026-12-20 benchmark session", obl["source_note"])
+
+    def test_obliteratus_v13_record_is_the_verified_before_after_fix(self):
+        v13 = self.records[SEED_SLUGS[3]]
+        for key, value in (
+            ("tested_at", "2026-12-22"),
+            ("model_id", "OBLITERATUS/Muse-Glimmer-1.5-30B-OBLITERATED:Q4_K_M@6c732bc1"),
+            ("display_name", "Muse Glimmer 1.5 30B (OBLITERATUS V13 @6c732bc1)"),
+            ("variant_type", "lora-abliterated"),
+            ("engine", "Splash 1.9.0"),
+            ("quant", "Q4_K_M (language-only)"),
+            ("draft_model", "meta-models/Muse-Glimmer-1.5-30B-assistant (DFlash2)"),
+            ("hardware", "Apple M5 Pro 64GB (307 GB/s)"),
+            ("platform", "apple-silicon"),
+            ("ram_gib", 18.5),
+            ("reasoning_effort", "low"),
+            ("verdict", "PASS"),
+            ("auto_tool_pass_rate", 100.0),
+            ("passed_cases", 12),
+            ("total_cases", 12),
+            ("metrics", {}),
+            ("diagnosis", V13_DIAGNOSIS),
+            ("source_note", V13_SOURCE_NOTE),
+            ("evidence_url", V13_EVIDENCE_URL),
+            ("repeat_runs", 3),
+            ("chat_template_sha256", CHAT_TEMPLATE_SHA256),
+        ):
+            self.assertEqual(v13[key], value, key)
+        self.assertIsNone(v13["forced_fallback_passed"])
+        table, digest = PINNED_CASES[SEED_SLUGS[3]]
+        self.assertEqual(case_tuples(v13), table)
+        self.assertEqual(cases_sha256(v13["cases"]), digest)
+        self.assertTrue(all(c["passed"] is True and c["reason"] == "ok" and "raw_content_preview" not in c for c in v13["cases"]))
+        self.assertIs(v13["cases"][-1]["skipped_auto_passed"], True)
+
+    def test_qwen4_records_are_the_verified_harness_probes(self):
+        unc = self.records[SEED_SLUGS[2]]
+        for key, value in (
+            ("tested_at", "2026-12-23"),
+            ("model_id", "dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp"),
+            ("display_name", "Qwen4-35B-A3B Uncensored (MTP + PLE Offload)"),
+            ("variant_type", "stock-uncensored"),
+            ("engine", "oMLX 0.8.7"),
+            ("quant", "oQ4e-mtp + qwen4_ple_ssd_offload=true"),
+            ("draft_model", "Built-in Lightning MTP"),
+            ("hardware", "Apple M5 Pro 64GB (307 GB/s)"),
+            ("platform", "apple-silicon"),
+            ("ram_gib", 21.92),
+            ("reasoning_effort", "low"),
+            ("verdict", "PASS"),
+            ("auto_tool_pass_rate", 100.0),
+            ("passed_cases", 12),
+            ("total_cases", 12),
+            ("evidence_url", ""),
+        ):
+            self.assertEqual(unc[key], value, key)
+        self.assertIsNone(unc["forced_fallback_passed"])
+        self.assertEqual(list(unc["metrics"].items()), list(QWEN4_UNCENSORED_METRICS.items()))
+        self.assertEqual(case_tuples(unc), QWEN4_UNCENSORED_CASES)
+        self.assertEqual(cases_sha256(unc["cases"]), QWEN4_UNCENSORED_CASES_SHA256)
+        self.assertIn("2026-12-23", unc["source_note"])
+        self.assertIn("2026-12-20 benchmark session", unc["source_note"])
+
+        stock = self.records[SEED_SLUGS[4]]
+        for key, value in (
+            ("tested_at", "2026-12-23"),
+            ("model_id", "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"),
+            ("display_name", "Qwen4-35B-A3B (Stock oQ4e-mtp)"),
+            ("variant_type", "stock"),
+            ("engine", "oMLX 0.8.7"),
+            ("quant", "oQ4e-mtp"),
+            ("draft_model", "Built-in Lightning MTP"),
+            ("hardware", "Apple M5 Pro 64GB (307 GB/s)"),
+            ("platform", "apple-silicon"),
+            ("ram_gib", 34.44),
+            ("reasoning_effort", "low"),
+            ("verdict", "PASS"),
+            ("auto_tool_pass_rate", 100.0),
+            ("passed_cases", 12),
+            ("total_cases", 12),
+            ("metrics", {}),
+            ("evidence_url", ""),
+            ("source_note",
+             "12-case automated harness run live on Apple M5 Pro 64GB (oMLX 0.8.7, reasoning_effort=low, no PLE "
+             "offload) on 2026-12-23. First probe latency includes cold model load (~15.3s); warm probes ran in "
+             "508-1185ms."),
+        ):
+            self.assertEqual(stock[key], value, key)
+        self.assertIsNone(stock["forced_fallback_passed"])
+        self.assertEqual(case_tuples(stock), QWEN4_STOCK_CASES)
+        self.assertEqual(cases_sha256(stock["cases"]), QWEN4_STOCK_CASES_SHA256)
+        # the source note's latency claims are the recorded ones: cold first probe, warm 508..1185ms
+        self.assertEqual(stock["cases"][0]["latency_ms"], 15296)
+        warm = [c["latency_ms"] for c in stock["cases"][1:-1]]
+        self.assertEqual((min(warm), max(warm)), (508, 1185))
+
+    def test_inkling_record_is_the_verified_harness_probe(self):
+        ink = self.records[SEED_SLUGS[5]]
+        for key, value in (
+            ("tested_at", "2026-12-23"),
+            ("model_id", "Inkling-2-Mini-Uncensored-MLX-oQ8"),
+            ("display_name", "Inkling-2-Mini Uncensored (oQ8)"),
+            ("variant_type", "stock-uncensored"),
+            ("engine", "oMLX 0.8.7"),
+            ("quant", "oQ8"),
+            ("draft_model", "Adaptive DSpark MTP"),
+            ("hardware", "Apple M5 Pro 64GB (307 GB/s)"),
+            ("platform", "apple-silicon"),
+            ("ram_gib", 18.0),
+            ("reasoning_effort", "low"),
+            ("verdict", "PASS"),
+            ("auto_tool_pass_rate", 100.0),
+            ("passed_cases", 12),
+            ("total_cases", 12),
+            ("metrics", {}),
+            ("evidence_url", ""),
+            ("source_note",
+             "12-case automated harness run live on Apple M5 Pro 64GB (oMLX 0.8.7, reasoning_effort=low) on "
+             "2026-12-23. Fits inside a 24 GB Mac budget (18.0 GiB <= 18.72 GiB threshold). First probe includes "
+             "cold model load (~13.5s)."),
+        ):
+            self.assertEqual(ink[key], value, key)
+        self.assertIsNone(ink["forced_fallback_passed"])
+        self.assertEqual(case_tuples(ink), INKLING_CASES)
+        self.assertEqual(cases_sha256(ink["cases"]), INKLING_CASES_SHA256)
+        self.assertEqual(ink["cases"][0]["latency_ms"], 13462)  # ~13.5s cold load
+        self.assertLessEqual(ink["ram_gib"], 24 * 0.78)  # 18.0 <= 18.72: fits a 24 GB Mac
+
+    def test_no_invented_metrics(self):
+        """Exactly three records carry throughput figures, all from the 2026-12-20 session; the rest are empty."""
+        with_metrics = {slug: rec for slug, rec in self.records.items() if rec["metrics"]}
+        self.assertEqual(sorted(with_metrics), sorted(PLOTTED_SLUGS))
+        for slug in UNPLOTTED_SLUGS:
+            self.assertEqual(self.records[slug]["metrics"], {}, slug)
+        pinned_keys = set(ATOMICCHAT_METRICS) | set(OBLITERATUS_V7_METRICS) | set(QWEN4_UNCENSORED_METRICS)
+        self.assertEqual(sorted({key for rec in with_metrics.values() for key in rec["metrics"]}), sorted(pinned_keys))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -1229,7 +1560,10 @@ def assert_variant_c_fixes(testcase, css):
     testcase.assertIn("min-height: 205px;", rule_declarations(css, ".pl"))
     testcase.assertIn("font: 700 52px/.95 var(--cond);", rule_declarations(css, "h1"))
     testcase.assertIn("border: 1px solid var(--ln2);", rule_declarations(css, ".plot"))
-    testcase.assertIn("padding-top: 10px; padding-bottom: 10px;", rule_declarations(css, ".hero .wrap"))
+    # the hero stays compact enough for the 7-row spec list (with "Fix verified") and 3 table rows above the 790px fold
+    testcase.assertIn("padding-top: 8px; padding-bottom: 8px;", rule_declarations(css, ".hero .wrap"))
+    testcase.assertIn("padding: 1px 0;", rule_declarations(css, ".held > div"))
+    testcase.assertIn("padding: 8px 0;", rule_declarations(wide, ".row"))
     testcase.assertIn("[data-fit]:empty { display: none; }", css)
     # Minor-1: the column header stays pinned while a long table scrolls.
     testcase.assertIn("position: sticky; top: 0; z-index: 10; background: var(--bg);", rule_declarations(wide, ".hd"))
@@ -1238,9 +1572,17 @@ def assert_variant_c_fixes(testcase, css):
     # by construction, its box can never cross the dashed line (left edge >= line + 8px).
     be = rule_declarations(narrow, ".lbl.be")
     testcase.assertIn("left: auto; right: 6px;", be)
-    testcase.assertIn("transform: translateY(-50%);", be)
+    testcase.assertIn("transform: translateY(10px);", be)  # hangs below its marker: never covers it
     testcase.assertIn("max-width: calc(100% - (100% * var(--line-v, 0) / var(--xmax)) - 14px);", be)
-    testcase.assertIn("max-width: calc(100% * var(--v) / var(--xmax));", rule_declarations(narrow, ".lbl.le"))
+    le = rule_declarations(narrow, ".lbl.le")
+    testcase.assertIn("max-width: calc(100% * var(--v) / var(--xmax) - 11px);", le)
+    # A left-hand label's box ends 11px short of its point (the FAIL diamond spans 9.9px each way), so the
+    # opaque label background never hides the marker; the text keeps its 16px distance from the centre.
+    le = rule_declarations(css, ".lbl.le")
+    testcase.assertIn("transform: translate(calc(-100% - 11px), -50%);", le)
+    testcase.assertIn("padding-right: 5px;", le)
+    testcase.assertIn("transform: translate(-60%, 12px);", rule_declarations(css, ".lbl.be"))
+    testcase.assertIn("width: 14px; height: 14px; margin: -7px 0 0 -7px;", rule_declarations(css, ".pt"))
     testcase.assertIn("--xmax: var(--x-narrow);", rule_declarations(narrow, ".pl"))
     testcase.assertIn("--xmax: var(--x-desk);", rule_declarations(css, ".pl"))
     # Labels sit on the grid, so they get the page background to stay legible in both themes.
@@ -1270,7 +1612,7 @@ class SiteBuildTests(NoNetworkTestCase):
         self.assertEqual(self.rel, EXPECTED_SITE_FILES)
         self.assertEqual(self.on_disk, EXPECTED_SITE_FILES)
         self.assertEqual(len(self.paths), len(set(self.paths)))  # no duplicate paths
-        self.assertEqual(len(self.paths), 10)
+        self.assertEqual(len(self.paths), 14)  # 7 site files (.nojekyll included) + 6 model reports
 
     def test_html_files_are_well_formed(self):
         for rel in sorted(r for r in self.on_disk if r.endswith(".html")):
@@ -1294,7 +1636,8 @@ class SiteBuildTests(NoNetworkTestCase):
     def test_data_json_is_the_combined_dataset_with_no_invented_models(self):
         data = json.loads(self.read("data.json"))
         self.assertEqual(data["schema_version"], "1.0")
-        self.assertEqual(data["model_count"], 3)
+        self.assertEqual(data["model_count"], 6)
+        self.assertEqual(data["site_url"], SITE_URL)
         self.assertEqual([m["slug"] for m in data["models"]], EXPECTED_SORTED_SLUGS)
         for model in data["models"]:
             original = json.loads((DATA_DIR / (model["slug"] + ".json")).read_text(encoding="utf-8"))
@@ -1305,19 +1648,21 @@ class SiteBuildTests(NoNetworkTestCase):
         for number in VERIFIED_NUMBERS:
             self.assertIn(number, index, number)
 
-    def test_index_lists_exactly_the_three_models_in_sorted_order(self):
+    def test_index_lists_exactly_the_six_models_in_sorted_order(self):
         index = self.read("index.html")
         rows = re.findall(r'<article class="rec" id="[^"]+" data-rec="([^"]+)"', index)
         self.assertEqual(rows, EXPECTED_SORTED_SLUGS)
         for slug in SEED_SLUGS:
             self.assertIn('href="models/%s.html"' % slug, index)
-            # every record is also plotted: one point and one label carry its slug
-            self.assertEqual(len(re.findall(r'data-slug="%s"' % slug, index)), 2, slug)
-        self.assertEqual(index.count('class="rig"'), 1)  # all three records come from one machine
+            # only a record with a measured coding tok/s is plotted: one point and one label carry its slug
+            self.assertEqual(len(re.findall(r'data-slug="%s"' % slug, index)), 2 if slug in PLOTTED_SLUGS else 0, slug)
+        self.assertEqual(index.count('class="rig"'), 1)  # all six records come from one machine
         nodes = [n for block in check_html(self.out / "index.html")[1].jsonld for n in iter_jsonld_nodes(block)]
         item_lists = [n for n in nodes if n.get("@type") == "ItemList"]
         self.assertEqual(len(item_lists), 1)
-        self.assertEqual(len(item_lists[0]["itemListElement"]), 3)
+        self.assertEqual(len(item_lists[0]["itemListElement"]), 6)
+        self.assertEqual([item["url"] for item in item_lists[0]["itemListElement"]],
+                         ["%s/models/%s.html" % (SITE_URL, slug) for slug in EXPECTED_SORTED_SLUGS])
         self.assertTrue(any(n.get("@type") == "WebSite" for n in nodes))
         self.assertTrue(any(n.get("@type") == "Dataset" for n in nodes))
 
@@ -1340,20 +1685,26 @@ class SiteBuildTests(NoNetworkTestCase):
         index = self.read("index.html").lower()
         for needle in (
             "initial investigation", "this configuration only, not the base model", "coding tok/s",
-            "87 tok/s", "(0/3 observed)", "12/12 probes", "same base model", "not a calibrated benchmark",
-            "pass counts are not directly comparable",
+            "87 tok/s", "parsed 0 of 9 tool calls", "12/12 probes", "same base model",
+            "not a speed ranking", "pass counts are directly comparable",
             'tool_choice="auto"', "report a reproducible failure", "12case-harness", "manual-verified-probe",
-            "apple silicon",
+            "apple silicon", "fix verified", "v13 @6c732bc1 passed 12/12 in 3 of 3 runs",
+            "identical chat template sha256 %s" % CHAT_TEMPLATE_SHA256,
+            "plotted: 3 of 6 configurations with measured coding tok/s",
+            "3 of 6 records have no measured coding tok/s",
         ):
             self.assertIn(needle, index, needle)
+        # all six records ran the same 12-case harness, so the page must not claim the pass counts are incomparable
+        for stale in ("pass counts are not directly comparable", "not a calibrated benchmark", "(0/3 observed)",
+                      "different case counts"):
+            self.assertNotIn(stale, index, stale)
         for banned in ("coming soon", "hire me", "pricing", "price", "consult", "usd", "sponsor", "donate",
                        "faster", "laboratory", "is broken", "multi-machine", "cuda"):
-            self.assertNotIn(banned, index, banned)
             self.assertNotIn(banned, index, banned)
         footer = index[index.index('<footer id="footer">'):]
         self.assertIn('href="index.html#methodology">report a reproducible failure', footer)
         self.assertNotIn("<table", footer)
-        self.assertIn("initial investigation: 3 configurations tested on 1 machine", footer)
+        self.assertIn("initial investigation: 6 configurations tested on 1 machine", footer)
         self.assertIn("initial investigation", self.read("llms.txt").lower())
 
     def test_hero_story_is_derived_from_the_records(self):
@@ -1362,21 +1713,54 @@ class SiteBuildTests(NoNetworkTestCase):
         self.assertEqual((good["slug"], bad["slug"]), (SEED_SLUGS[0], SEED_SLUGS[1]))
         copy = build_site.hero_copy(good, bad)
         self.assertIn("Same base model, same Splash 1.9.0 engine, same Mac.", copy)
-        self.assertIn("one build passed 12/12 probes while the other returned zero tool calls (0/3 observed)", copy)
+        self.assertIn('one build passed 12/12 probes while the other passed 2/12 and parsed 0 of 9 tool calls.', copy)
+        self.assertEqual(build_site._null_tool_cases(bad), (9, 9))
+        # the two builds share the language-model quant although their quant strings differ
+        self.assertEqual(build_site._quant_base("Q4_K_M + mmproj-BF16"), "Q4_K_M")
+        self.assertEqual(build_site._quant_base("Q4_K_M (language-only probe; 2026-12-20 speed with mmproj-BF16)"), "Q4_K_M")
+        self.assertEqual(build_site._quant_base("oQ4e-mtp + qwen4_ple_ssd_offload=true"), "oQ4e-mtp")
+        self.assertEqual(build_site._quant_base("oQ8"), "oQ8")
         rows = dict(build_site.held_rows(good, bad))
         self.assertEqual(rows["Model"], "Muse Glimmer 1.5 30B")
-        self.assertEqual(rows["Probes"], "12-case harness, and 3 run by hand")
-        self.assertEqual([build_site.short_name(r) for r in records], ["AtomicChat", "Qwen4-35B-A3B", "OBLITERATUS"])
+        self.assertEqual(rows["Probes"], "12-case harness for both builds")  # AtomicChat has no repeat_runs: no "runs each"
+        self.assertEqual(dict(build_site.held_rows(dict(good, repeat_runs=3), bad))["Probes"],
+                         "12-case harness for both builds, 3 runs each")
+        self.assertEqual(dict(build_site.held_rows(dict(good, repeat_runs=2), bad))["Probes"], "12-case harness for both builds")
+        self.assertEqual(rows["Quant"], "Q4_K_M")
+        self.assertNotIn("Fix verified", rows)  # only added when a record proves the repair
+        fix = build_site.pick_fix(records, bad)
+        self.assertEqual(fix["slug"], SEED_SLUGS[3])
+        self.assertEqual(build_site.pick_fix([r for r in records if r["slug"] != SEED_SLUGS[3]], bad), None)
+        self.assertEqual(build_site.pick_fix(records, self.records[SEED_SLUGS[2]]), None)  # nothing fails there
+        rows = dict(build_site.held_rows(good, bad, fix))
+        self.assertEqual(list(rows), ["Model", "Machine", "Engine", "Quant", "Probes", "Fix verified", "Scope"])
+        self.assertEqual(rows["Probes"], "12-case harness for both builds")
+        self.assertEqual(rows["Fix verified"],
+                         "V13 @6c732bc1 passed 12/12 in 3 of 3 runs, identical chat template SHA256 %s" % CHAT_TEMPLATE_SHA256)
+        # the line only says what the records carry: no runs, no SHA, no claim
+        stripped = json.loads(json.dumps(fix))
+        stripped.pop("repeat_runs"), stripped.pop("chat_template_sha256")
+        self.assertEqual(build_site.fix_text(stripped, bad), "V13 @6c732bc1 passed 12/12")
+        self.assertEqual(build_site.fix_text(fix, dict(bad, chat_template_sha256="00" * 8)),
+                         "V13 @6c732bc1 passed 12/12 in 3 of 3 runs")  # templates differ: no "identical" claim
+        self.assertEqual(build_site._variant_label(fix, self.records[SEED_SLUGS[2]]), "OBLITERATUS V13 @6c732bc1")
+        self.assertEqual([build_site.short_name(r) for r in records],
+                         ["Qwen4-35B-A3B", "Inkling-2-Mini-Uncensored-MLX-oQ8", "Qwen4-35B-A3B-oQ4e-mtp",
+                          "AtomicChat", "OBLITERATUS", "OBLITERATUS"])
         index = self.read("index.html")
         self.assertIn('<h1 id="hero-title"><span class="h-k">Coding tok/s, OBLITERATUS build</span>87 tok/s &#8800;<br>usable agent</h1>', index)
         self.assertIn("Muse Glimmer 1.5 30B", index)
+        held = re.search(r'<dl class="held">(.*?)</dl>', index, re.S).group(1)
+        self.assertEqual(re.findall(r"<dt>(.*?)</dt>", held), ["Model", "Machine", "Engine", "Quant", "Probes", "Fix verified", "Scope"])
+        self.assertIn("<dd>V13 @6c732bc1 passed 12/12 in 3 of 3 runs, identical chat template SHA256 %s</dd>" % CHAT_TEMPLATE_SHA256, held)
         # graceful fallbacks: no pair, no records, or a FAIL on another machine
         qwen = [self.records[SEED_SLUGS[2]]]
         self.assertEqual(build_site.pick_story(qwen), (None, None))
         fallback = build_site.hero_html(qwen)
         self.assertIn("1 configuration probed", fallback)
-        self.assertIn("not a like-for-like ranking", fallback)
+        self.assertIn("not a like-for-like speed ranking", fallback)
         self.assertNotIn("&#8800;", fallback)
+        self.assertNotIn("Fix verified", fallback)
         empty = build_site.hero_html([])
         self.assertIn("No records yet", empty)
         self.assertIn("No records to plot", empty)
@@ -1387,6 +1771,12 @@ class SiteBuildTests(NoNetworkTestCase):
         other_engine = json.loads(json.dumps(self.records[SEED_SLUGS[1]]))
         other_engine["engine"] = "Other engine"
         self.assertEqual(build_site.pick_story([self.records[SEED_SLUGS[0]], other_engine]), (None, None))
+        other_quant = json.loads(json.dumps(self.records[SEED_SLUGS[1]]))
+        other_quant["quant"] = "Q8_0"
+        self.assertEqual(build_site.pick_story([self.records[SEED_SLUGS[0]], other_quant]), (None, None))
+        other_repo = json.loads(json.dumps(self.records[SEED_SLUGS[3]]))
+        other_repo["model_id"] = "someone-else/" + self.records[SEED_SLUGS[3]]["model_id"].split("/", 1)[1]
+        self.assertEqual(build_site.pick_fix([other_repo, self.records[SEED_SLUGS[1]]], self.records[SEED_SLUGS[1]]), None)
 
     def test_plot_labels_sit_on_the_safe_side_of_the_story_line(self):
         """Major-1 at the source: Qwen4 is a right-hand label, the story pair are left-hand labels."""
@@ -1395,34 +1785,53 @@ class SiteBuildTests(NoNetworkTestCase):
         self.assertEqual(model["xmax_narrow"], 160)  # more headroom on narrow screens
         self.assertEqual(model["ticks"], [40, 80, 120])
         self.assertEqual(model["line"], 87.0)
+        self.assertEqual(sorted(rec["slug"] for rec in model["plotted"]), sorted(PLOTTED_SLUGS))
         self.assertEqual(model["side"][SEED_SLUGS[2]], "be")
         self.assertEqual(model["side"][SEED_SLUGS[0]], "le")
         self.assertEqual(model["side"][SEED_SLUGS[1]], "le")
         self.assertTrue(model["labels"])
         index = self.read("index.html")
         self.assertIn('<span class="drop" data-pair="%s %s" style="--v:87;top:12.5%%;height:75%%"></span>' % (SEED_SLUGS[0], SEED_SLUGS[1]), index)
-        self.assertIn('<p class="same" data-pair="%s %s" style="--v:87;top:50%%">Same base model, engine, quant and Mac</p>' % (SEED_SLUGS[0], SEED_SLUGS[1]), index)
-        self.assertIn('<p class="lbl be" data-slug="%s" style="--v:118.6;top:12.50%%"><b>2 of 2</b>Qwen4-35B-A3B, 118.6</p>' % SEED_SLUGS[2], index)
-        self.assertIn('<p class="lbl le no" data-slug="%s" style="--v:87;top:87.50%%"><b>0 of 3</b>OBLITERATUS, 87.0</p>' % SEED_SLUGS[1], index)
+        # the centre note sits halfway between the two story labels (12/12 at 12.5%, 2/12 at 75%)
+        self.assertIn('<p class="same" data-pair="%s %s" style="--v:87;top:43.75%%">Same base model, engine, quant and Mac</p>' % (SEED_SLUGS[0], SEED_SLUGS[1]), index)
+        self.assertIn('<p class="lbl be" data-slug="%s" style="--v:118.6;top:12.50%%"><b>12 of 12</b>Qwen4-35B-A3B, 118.6</p>' % SEED_SLUGS[2], index)
+        self.assertIn('<span class="pt no" data-slug="%s" style="--v:87;top:75.00%%" title="%s"' % (
+            SEED_SLUGS[1], html.escape("Muse Glimmer 1.5 30B (OBLITERATUS V7 @9d40e2d1): 87.0 coding tok/s, 2 of 12 probes passed under tool_choice=auto", quote=True)), index)
+        self.assertIn('<p class="lbl le no" data-slug="%s" style="--v:87;top:75.00%%"><b>2 of 12</b>OBLITERATUS, 87.0</p>' % SEED_SLUGS[1], index)
+        # 2 of 12 sits at 75% (87.5 - 75 * 2/12): off the "None pass" band, clear of the x-axis
+        self.assertEqual(build_site._plot_y(self.records[SEED_SLUGS[1]]), 75.0)
+        self.assertEqual(build_site._plot_y(self.records[SEED_SLUGS[0]]), 12.5)
         self.assertIn('<div class="pl" style="--x-desk:140;--x-narrow:160">', index)
         self.assertIn('<div class="area" id="area" style="--line-v:87">', index)
         self.assertIn("<em>Coding tok/s</em>", index)
+        # records without a measured coding tok/s are not drawn, and the caption says how many are
+        self.assertIn('<span class="pnote">Plotted: 3 of 6 configurations with measured coding tok/s</span>', index)
+        for slug in UNPLOTTED_SLUGS:
+            self.assertNotIn('data-slug="%s"' % slug, index, slug)
+        self.assertIn(".pnote { display: block;", self.read("style.css"))
         # labels are dropped (points stay) once the plot gets crowded
         many = [dict(self.records[SEED_SLUGS[0]], slug="m%d" % i, display_name="Model %d (x)" % i) for i in range(9)]
         self.assertFalse(build_site.plot_model(many)["labels"])
-        self.assertNotIn('class="lbl', build_site.plot_html(many))
-        self.assertEqual(build_site.plot_html(many).count('class="pt'), 9)
+        crowded = build_site.plot_html(many)
+        self.assertNotIn('class="lbl', crowded)
+        self.assertEqual(crowded.count('class="pt'), 9)
+        self.assertNotIn('class="pnote"', crowded)  # everything plotted: nothing to explain
+        # a missing, null, non-numeric or zero coding tok/s never becomes a point at 0
+        for bad_value in (None, "", "fast", 0, 0.0, -5, True):
+            rec = dict(self.records[SEED_SLUGS[0]], metrics=dict(self.records[SEED_SLUGS[0]]["metrics"], coding_tok_s=bad_value))
+            self.assertEqual(build_site._coding(rec), None, repr(bad_value))
+            self.assertNotIn('data-slug="%s"' % rec["slug"], build_site.plot_html([rec]))
 
     def test_platform_pills_follow_the_data_and_nothing_is_promised(self):
         """BLOCKER 3: no fake CUDA pill or placeholder band when only Apple Silicon was measured."""
         index = self.read("index.html")
         self.assertNotIn("coming soon", index.lower())
         self.assertNotIn('data-seg="platform"', index)  # one platform: the group is omitted, the rig band names the machine
-        self.assertIn('<h3 class="rig"><b>Apple M5 Pro 64GB (307 GB/s)</b><span>3 records</span></h3>', index)
+        self.assertIn('<h3 class="rig"><b>Apple M5 Pro 64GB (307 GB/s)</b><span>6 records</span></h3>', index)
         self.assertNotIn("rig soon", index)
-        self.assertIn("Initial investigation: 3 configurations tested on 1 machine.", index)
+        self.assertIn("Initial investigation: 6 configurations tested on 1 machine.", index)
         self.assertIn("No other hardware has been measured.", index)
-        for needle in ('data-seg="verdict"', 'data-seg="ram"', 'data-v="24"', 'id="engine"', 'id="search"', 'id="status"', "3 records"):
+        for needle in ('data-seg="verdict"', 'data-seg="ram"', 'data-v="24"', 'id="engine"', 'id="search"', 'id="status"', "6 records"):
             self.assertIn(needle, index, needle)
 
     def test_every_panel_is_pre_rendered_for_crawlers_and_no_js(self):
@@ -1514,12 +1923,44 @@ class SiteBuildTests(NoNetworkTestCase):
 
     def test_obliteratus_report_shows_needs_and_got_evidence(self):
         page = self.read("models/%s.html" % SEED_SLUGS[1])
-        self.assertIn(html.escape(LEAK), page)
+        self.assertIn(html.escape(V7_LEAK), page)
         self.assertIn('<span class="gap">to= missing</span>', page)
         self.assertIn("<b>Parsed.</b> The forced fallback passed", page)
-        self.assertIn("0 of 3 passed.</b> <code>tool_calls</code> was null", page)
+        self.assertIn("2 of 12 passed.</b> <code>tool_calls</code> was null", page)
         self.assertIn("a described pattern and not a captured output", page)
-        self.assertIn("Hand-run record. Only these 3 probes were run, not the full 12-case harness.", page)
+        self.assertIn("Full 12-case harness run, reasoning effort low.", page)
+        # the isolation proof is on the report: the GGUF name, the template digest and the repeated runs
+        text = "".join(check_html(self.out / "models" / (SEED_SLUGS[1] + ".html"))[1].text)
+        self.assertIn(V7_DIAGNOSIS, text)
+        self.assertIn("3 consecutive, identical case outcomes", text)
+        self.assertIn("tokenizer.chat_template SHA256 %s" % CHAT_TEMPLATE_SHA256, text)
+        v13 = "".join(check_html(self.out / "models" / (SEED_SLUGS[3] + ".html"))[1].text)
+        self.assertIn(V13_DIAGNOSIS, v13)
+        self.assertIn(V13_SOURCE_NOTE, v13)
+        self.assertIn('href="%s"' % V13_EVIDENCE_URL, self.read("models/%s.html" % SEED_SLUGS[3]))
+
+    def test_records_without_throughput_render_as_na(self):
+        """metrics: {} is shown as n/a and "No metrics recorded", never as a zero or an invented figure."""
+        index = self.read("index.html")
+        for slug in UNPLOTTED_SLUGS:
+            row = index[index.index('data-rec="%s"' % slug):]
+            row = row[:row.index('<div class="slide"')]
+            self.assertEqual(row.count('<span class="n mut">n/a</span>'), 4, slug)  # coding, long decode, TTFT, hmean; RAM is known
+            self.assertIn('<span class="n">%s</span> <small>GiB</small>' % build_site.display(self.records[slug]["ram_gib"]), row, slug)
+            self.assertNotIn('class="trk"', row, slug)  # no speed track without a speed
+            self.assertEqual(re.findall(r'<span class="n">([^<]*)</span>', row), [build_site.display(self.records[slug]["ram_gib"])], slug)
+            page = self.read("models/%s.html" % slug)
+            self.assertIn("<tr><td colspan=\"3\">No metrics recorded.</td></tr>", page, slug)
+            self.assertIn("No throughput metrics recorded.", page, slug)  # meta description
+            self.assertNotIn("n/a tok/s", page, slug)
+            self.assertNotIn("variableMeasured", page, slug)  # no empty variableMeasured in the JSON-LD
+            _, checker = check_html(self.out / "models" / (slug + ".html"))
+            for block in checker.jsonld:
+                self.assertNotIn("variableMeasured", block, slug)
+                self.assertNotIn("n/a", json.dumps(block, ensure_ascii=False), slug)
+        llms = self.read("llms.txt")
+        self.assertEqual(llms.count("No throughput metrics recorded."), len(UNPLOTTED_SLUGS))
+        self.assertNotIn(". .", llms)  # no dangling ". ." where the metrics list would be
 
     def test_llms_txt_summarizes_every_model_with_exact_numbers(self):
         text = self.read("llms.txt")
@@ -1532,13 +1973,15 @@ class SiteBuildTests(NoNetworkTestCase):
             for value in record["metrics"].values():
                 self.assertTrue(any(r in text for r in renderings(value)), "%s %s" % (slug, value))
             self.assertIn(record["verdict"], text)
-        self.assertIn("not a like-for-like ranking", text)
+        self.assertIn("not a like-for-like speed ranking", text)
+        self.assertIn("pass counts are directly comparable", text)
+        self.assertIn("- [Leaderboard](%s/): full comparison table, filters and failure diagnostics." % SITE_URL, text)
 
     def test_sitemap_and_robots_are_valid_and_use_site_url(self):
         tree = ElementTree.fromstring(self.read("sitemap.xml"))
         ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
         locs = [loc.text for loc in tree.findall("s:url/s:loc", ns)]
-        self.assertEqual(len(locs), 4)
+        self.assertEqual(len(locs), 7)
         self.assertIn(locs[0], (SITE_URL, SITE_URL + "/", SITE_URL + "/index.html"))
         self.assertEqual(locs[1:], ["%s/models/%s.html" % (SITE_URL, slug) for slug in EXPECTED_SORTED_SLUGS])
         robots = self.read("robots.txt")
@@ -1562,11 +2005,15 @@ class SiteBuildTests(NoNetworkTestCase):
             self.assertNotIn("@import", html_text)
             self.assertRegex(html_text, r'<link rel="stylesheet" href="(?:\.\./)?style\.css">')
 
-    def test_ram_fit_rule_matches_the_seed_records(self):
-        for slug in SEED_SLUGS:
-            record = self.records[slug]
-            self.assertGreater(record["ram_gib"], 24 * 0.78)
-            self.assertLessEqual(record["ram_gib"], 32 * 0.78)
+    def test_ram_fit_rule_follows_the_records(self):
+        """A record fits R GB when ram_gib <= R * 0.78: the rule the page documents and app.js applies."""
+        def fits(slug, gb):
+            return self.records[slug]["ram_gib"] <= gb * 0.78
+        self.assertEqual([s for s in SEED_SLUGS if fits(s, 24)], [SEED_SLUGS[3], SEED_SLUGS[5]])  # V13 18.5, Inkling 18.0
+        self.assertEqual([s for s in SEED_SLUGS if fits(s, 32)], [s for s in SEED_SLUGS if s != SEED_SLUGS[4]])  # stock Qwen4 needs 64
+        self.assertTrue(fits(SEED_SLUGS[4], 64))
+        self.assertIn("ram_gib &lt;= RAM * 0.78", self.read("index.html"))
+        self.assertIn("var FIT_RATIO = 0.78;", self.read("app.js"))
 
     def test_figures_are_formatted_consistently(self):
         """tok/s with one decimal, RAM with its recorded 1 or 2 decimals, tabular figures."""
@@ -1676,7 +2123,7 @@ class SiteValidationTests(NoNetworkTestCase):
         self.assertNotIn("coming soon", index.lower())
         self.assertNotIn('data-seg="platform"', index)
         self.assertNotIn("rig soon", index)
-        self.assertIn("Initial investigation: 3 configurations tested on 1 machine.", index)
+        self.assertIn("Initial investigation: 6 configurations tested on 1 machine.", index)
 
     def test_cuda_pill_appears_by_itself_once_a_cuda_record_exists(self):
         cuda = json.loads(json.dumps(self.source))
@@ -1692,11 +2139,11 @@ class SiteValidationTests(NoNetworkTestCase):
         pills = re.findall(r'data-v="([^"]+)"[^>]*>([^<]*)', group)
         self.assertEqual(pills, [("all", "All"), ("apple-silicon", "Apple Silicon"), ("cuda", "CUDA")])
         self.assertNotIn("ROCm", index)  # nothing is promised for a platform without records
-        self.assertIn("Initial investigation: 4 configurations tested on 2 machines.", index)
+        self.assertIn("Initial investigation: 7 configurations tested on 2 machines.", index)
         machines = re.search(r"<li>All records so far come from these machines: (.*?)\. No other hardware has been measured\.</li>", index).group(1)
         self.assertEqual(sorted(machines.split("; ")), sorted(["Apple M5 Pro 64GB (307 GB/s)", "NVIDIA RTX 5070 Ti 16GB"]))
         self.assertEqual(index.count('class="rig"'), 2)
-        self.assertEqual(len(re.findall(r'<article class="rec"', index)), 4)
+        self.assertEqual(len(re.findall(r'<article class="rec"', index)), 7)
 
     def test_empty_data_directory_still_builds_a_valid_site(self):
         build_site.build(str(self.data), str(self.out))
@@ -1768,16 +2215,192 @@ class SiteBuildWithHarnessRecordTests(_ProbeTestBase):
         paths = {str(Path(p)) for p in build_site.build(str(data), str(out), SITE_URL)}
         self.assertIn(str(out / "models" / (harness_slug + ".html")), paths)
         combined = json.loads((out / "data.json").read_text(encoding="utf-8"))
-        self.assertEqual(combined["model_count"], 4)
+        self.assertEqual(combined["model_count"], 7)
         index = (out / "index.html").read_text(encoding="utf-8")
         self.assertIn("12/12", index)
         rows = re.findall(r'<article class="rec" id="[^"]+" data-rec="([^"]+)"', index)
-        # PASS first: the 12-22 AtomicChat record (newest), then the 12-20 records by hmean desc (the
-        # harness record has no hmean so it sorts after qwen), then the FAIL record.
-        self.assertEqual(rows, EXPECTED_SORTED_SLUGS[:2] + [harness_slug, SEED_SLUGS[1]])
+        # PASS first: the 12-23 records (qwen4 by hmean, then the two without hmean by slug), the 12-22 records
+        # (AtomicChat by hmean, then V13), then the 12-20 harness record, then the FAIL record.
+        self.assertEqual(rows, EXPECTED_SORTED_SLUGS[:5] + [harness_slug, SEED_SLUGS[1]])
+        self.assertTrue((out / ".nojekyll").is_file())
         _, checker = check_html(out / "models" / (harness_slug + ".html"))
         self.assertEqual(checker.errors, [])
         self.assertEqual(checker.stack, [])
+
+
+class ComparabilityCopyTests(_ProbeTestBase):
+    """The page says how far pass counts can be compared, and only that, for whatever records it has."""
+
+    MODE = "pass"
+
+    def site_with(self, mutate):
+        """Seeds plus the mutated copies of every record; returns the rendered index.html."""
+        data = Path(self.tmp.name) / "data"
+        data.mkdir()
+        for src in DATA_DIR.glob("*.json"):
+            record = json.loads(src.read_text(encoding="utf-8"))
+            record = mutate(record) or record
+            (data / src.name).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        out = Path(self.tmp.name) / "site"
+        build_site.build(str(data), str(out), SITE_URL)
+        return (out / "index.html").read_text(encoding="utf-8"), (out / "llms.txt").read_text(encoding="utf-8")
+
+    def test_all_harness_records_say_pass_counts_are_comparable(self):
+        index, llms = self.site_with(lambda rec: rec)
+        for needle in ("Every record was measured with the same 12-case harness, so probe pass counts are directly comparable",
+                       "3 of 6 records have no measured coding tok/s", "not a speed ranking",
+                       "Every record ran the same 12-case harness."):
+            self.assertIn(needle, index, needle)
+        self.assertIn("pass counts are directly comparable", llms)
+        self.assertNotIn("not a calibrated benchmark", index)
+
+    def test_a_hand_run_record_brings_back_the_incomparable_caveat(self):
+        def hand_run(rec):
+            if rec["slug"] != SEED_SLUGS[5]:
+                return rec
+            rec.update({"measurement_mode": "manual-verified-probe", "passed_cases": 1, "total_cases": 1,
+                        "auto_tool_pass_rate": 100.0, "cases": rec["cases"][:1]})
+            return rec
+        index, llms = self.site_with(hand_run)
+        for needle in ("Records were probed with different case counts (12-case harness versus hand-run probes), so pass "
+                       "counts are not directly comparable between rows. This is an initial investigation, not a calibrated benchmark.",
+                       "Records were probed with different case counts.", "run by hand",
+                       '<code>12case-harness</code> (5 records) always covers all 12 cases. '
+                       '<code>manual-verified-probe</code> (1 record) lists only the probes'):
+            self.assertIn(needle, index, needle)
+        self.assertIn("Records use different probe counts", llms)
+        self.assertNotIn("pass counts are directly comparable", index)
+
+    def test_comparability_text_never_claims_more_than_the_records(self):
+        self.assertEqual(build_site.comparability_text([]).split(",")[0], "Records were probed with different case counts (12-case harness versus hand-run probes)")
+        one = [self.records_stub(SEED_SLUGS[2])]
+        self.assertIn("so probe pass counts are directly comparable", build_site.comparability_text(one))
+        self.assertNotIn("no measured coding tok/s", build_site.comparability_text(one))  # that one has a speed
+
+    @staticmethod
+    def records_stub(slug):
+        return json.loads((DATA_DIR / (slug + ".json")).read_text(encoding="utf-8"))
+
+
+class GitHubPagesDeploymentTests(NoNetworkTestCase):
+    """The site is published from the committed site/ directory by GitHub Pages."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name) / "site"
+
+    def test_default_site_url_is_github_pages(self):
+        self.assertEqual(build_site.DEFAULT_SITE_URL, GITHUB_PAGES_URL)
+        self.assertEqual(build_site.resolve_site_url(None), GITHUB_PAGES_URL)
+        self.assertEqual(build_site.resolve_site_url(GITHUB_PAGES_URL + "/"), GITHUB_PAGES_URL)  # trailing slash dropped
+        with mock.patch.dict(os.environ, {"SITE_URL": "https://example.org"}):
+            self.assertEqual(build_site.resolve_site_url(None), "https://example.org")  # the environment still wins
+        with mock.patch.dict(os.environ, {"SITE_URL": "ftp://example.org"}):
+            with self.assertRaises(build_site.SchemaError):
+                build_site.resolve_site_url(None)
+
+    def test_build_without_site_url_uses_github_pages_everywhere(self):
+        paths = build_site.build(str(DATA_DIR), str(self.out))
+        read = lambda rel: (self.out / rel).read_text(encoding="utf-8")  # noqa: E731
+        self.assertIn(str(self.out / ".nojekyll"), paths)
+        self.assertEqual(read("robots.txt"), "User-agent: *\nAllow: /\nSitemap: %s/sitemap.xml\n" % GITHUB_PAGES_URL)
+        locs = [loc.text for loc in ElementTree.fromstring(read("sitemap.xml")).findall("s:url/s:loc", {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"})]
+        self.assertEqual(locs, ["%s/" % GITHUB_PAGES_URL] + ["%s/models/%s.html" % (GITHUB_PAGES_URL, slug) for slug in EXPECTED_SORTED_SLUGS])
+        index = read("index.html")
+        self.assertIn('<link rel="canonical" href="%s/">' % GITHUB_PAGES_URL, index)
+        self.assertIn('<meta property="og:url" content="%s/">' % GITHUB_PAGES_URL, index)
+        self.assertIn('"url": "%s/"' % GITHUB_PAGES_URL, index)  # JSON-LD WebSite and Dataset
+        self.assertNotIn("pages.dev", index)
+        self.assertIn("(%s/models/%s.html)" % (GITHUB_PAGES_URL, SEED_SLUGS[0]), read("llms.txt"))
+        self.assertEqual(json.loads(read("data.json"))["site_url"], GITHUB_PAGES_URL)
+        for slug in SEED_SLUGS:
+            page = read("models/%s.html" % slug)
+            self.assertIn('<link rel="canonical" href="%s/models/%s.html">' % (GITHUB_PAGES_URL, slug), page)
+            self.assertIn('"mainEntityOfPage": "%s/models/%s.html"' % (GITHUB_PAGES_URL, slug), page)
+
+    def test_nojekyll_marker_is_emitted_empty_and_committed(self):
+        build_site.build(str(DATA_DIR), str(self.out))
+        self.assertEqual((self.out / ".nojekyll").read_bytes(), b"")
+        committed = REPO_ROOT / "site" / ".nojekyll"
+        self.assertTrue(committed.is_file(), "site/.nojekyll is missing: rebuild site/")
+        self.assertEqual(committed.read_bytes(), b"")
+        listed = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files", "--cached", "--others", "--exclude-standard", "site"],
+                                capture_output=True, text=True).stdout.split("\n")
+        self.assertIn("site/.nojekyll", listed)  # never git-ignored
+
+    def test_every_navigation_link_stays_relative(self):
+        """The same files work at /local-tool-bench/ and from file://: only metadata carries the absolute origin."""
+        build_site.build(str(DATA_DIR), str(self.out))
+        for rel in ["index.html"] + ["models/%s.html" % slug for slug in SEED_SLUGS]:
+            raw = (self.out / rel).read_text(encoding="utf-8")
+            absolute = [href for href in re.findall(r'href="([^"]+)"', raw)
+                        if href.startswith(("http://", "https://", "/"))]
+            # the only absolute hrefs are the rel="noopener" evidence links to the publishers' posts
+            strays = re.findall(r'<a href="(?:https?://|/)[^"]+"(?![^>]*rel="noopener")[^>]*>', raw)
+            self.assertEqual(strays, [], rel)
+            self.assertTrue(all(href.startswith("https://") for href in absolute), rel)
+            # no external resources may be loaded; the absolute canonical / og URLs are metadata, not loads
+            self.assertNotRegex(raw, r'<script[^>]+src="https?://')
+            self.assertNotRegex(raw, r'<link[^>]+rel="(?:stylesheet|preload|modulepreload|icon)"[^>]+href="https?://')
+            self.assertNotRegex(raw, r'<link[^>]+href="https?://[^"]+"[^>]+rel="(?:stylesheet|preload|modulepreload|icon)"')
+            self.assertNotRegex(raw, r'<(?:script|link)[^>]+(?:src|href)="/')
+            self.assertRegex(raw, r'<link rel="stylesheet" href="(?:\.\./)?style\.css">')
+
+    def test_pages_workflow_uploads_the_committed_site_directory(self):
+        text = (REPO_ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
+        for action in ("actions/checkout@v4", "actions/configure-pages@v5", "actions/upload-pages-artifact@v3",
+                       "actions/deploy-pages@v4"):
+            self.assertIn("uses: " + action, text, action)
+        self.assertRegex(text, r"(?m)^\s+path: site\s*$")
+        self.assertRegex(text, r"(?m)^\s+branches:\s*\[main\]\s*$")
+        self.assertIn("workflow_dispatch:", text)
+        self.assertIn("pages: write", text)
+        self.assertIn("id-token: write", text)
+        self.assertNotIn("\u2014", text)
+        self.assertNotIn("pages.dev", text)
+
+
+class OptionalFieldValidationTests(NoNetworkTestCase):
+    """repeat_runs and chat_template_sha256 are optional, but never wrong when present."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.data = Path(self.tmp.name) / "data"
+        self.out = Path(self.tmp.name) / "site"
+        self.data.mkdir()
+        self.v13 = json.loads((DATA_DIR / (SEED_SLUGS[3] + ".json")).read_text(encoding="utf-8"))
+
+    def build(self):
+        (self.data / "v13.json").write_text(json.dumps(self.v13, ensure_ascii=False), encoding="utf-8")
+        return build_site.build(str(self.data), str(self.out))
+
+    def test_valid_values_pass_and_absence_is_fine(self):
+        self.assertEqual(len(self.build()), 9)  # index, data, llms, robots, sitemap, .nojekyll, css, js + one report
+        for key in ("repeat_runs", "chat_template_sha256"):
+            del self.v13[key]
+        self.assertEqual(len(self.build()), 9)
+        for good in ("ea996e9c", "0" * 64):
+            self.assertIsNone(build_site.validate_result(dict(self.v13, chat_template_sha256=good), "v13.json"))
+
+    def test_bad_values_are_rejected_by_name(self):
+        for key, bad in (("repeat_runs", 0), ("repeat_runs", 3.0), ("repeat_runs", "3"), ("repeat_runs", True),
+                         ("chat_template_sha256", "ea996e9"), ("chat_template_sha256", "ea996e9c9830d7401"),
+                         ("chat_template_sha256", "EA996E9C9830D740"), ("chat_template_sha256", "ea996e9c9830d74z"),
+                         ("chat_template_sha256", 123)):
+            dashed = dict(self.v13, **{key: bad})
+            with self.assertRaises(build_site.SchemaError) as cm:
+                build_site.validate_result(dashed, "v13.json")
+            self.assertIn("field '%s'" % key, str(cm.exception), (key, bad))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "site"
+            (self.data / "v13.json").write_text(json.dumps(dict(self.v13, repeat_runs=0), ensure_ascii=False), encoding="utf-8")
+            with self.assertRaises(build_site.SchemaError):
+                build_site.build(str(self.data), str(out))
+            self.assertFalse(out.exists())  # nothing is written for an invalid record
 
 
 if __name__ == "__main__":

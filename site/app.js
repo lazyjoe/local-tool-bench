@@ -93,10 +93,13 @@
 
     /* A label that would run into an earlier label, the dashed line or the centre note is hidden; its
        point stays and the table row right below carries the same figures.  The stylesheet already keeps
-       the labels apart, so this only guards unusual data or widths. */
+       the labels apart, so this only guards unusual data or widths.  A label hidden this way is let back
+       in on the next pass, so a momentary narrow viewport never loses it for good; the filters own
+       `hidden` for every label that is not plotted. */
     function clearLabelCollisions() {
       if (!plot) { return; }
       var kept = [];
+      $$(".lbl[data-collision]", plot).forEach(function (label) { label.hidden = false; });
       $$(".drop, .same", plot).forEach(function (el) { if (!el.hidden) { kept.push(el.getBoundingClientRect()); } });
       $$(".lbl", plot).forEach(function (label) {
         label.removeAttribute("data-collision");
@@ -114,7 +117,11 @@
       if (!plot) { return; }
       var shown = {};
       visible.forEach(function (slug) { shown[slug] = true; });
-      $$("[data-slug]", plot).forEach(function (el) { el.hidden = !shown[el.getAttribute("data-slug")]; });
+      $$("[data-slug]", plot).forEach(function (el) {
+        var shownHere = !!shown[el.getAttribute("data-slug")];
+        el.hidden = !shownHere;
+        if (!shownHere) { el.removeAttribute("data-collision"); }  // only the collision guard may un-hide a label
+      });
       $$("[data-pair]", plot).forEach(function (el) {
         var pair = el.getAttribute("data-pair").split(" ");
         el.hidden = !(shown[pair[0]] && shown[pair[1]]);

@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
-  "measurement_mode": "manual-verified-probe",
+  "measurement_mode": "12case-harness",
   "slug": "qwen4-35b-a3b-uncensored-omlx087-m5pro",
-  "tested_at": "2026-12-20",
+  "tested_at": "2026-12-23",
   "model_id": "dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
   "display_name": "Qwen4-35B-A3B Uncensored (MTP + PLE Offload)",
   "variant_type": "stock-uncensored",
@@ -12,11 +12,11 @@
   "hardware": "Apple M5 Pro 64GB (307 GB/s)",
   "platform": "apple-silicon",
   "ram_gib": 21.92,
-  "reasoning_effort": "off / on",
+  "reasoning_effort": "low",
   "verdict": "PASS",
   "auto_tool_pass_rate": 100.0,
-  "passed_cases": 2,
-  "total_cases": 2,
+  "passed_cases": 12,
+  "total_cases": 12,
   "forced_fallback_passed": null,
   "metrics": {
     "coding_tok_s": 118.6,
@@ -30,29 +30,119 @@
     "dflash2_coding_tok_s": 154.9,
     "dflash2_zh_tok_s": 86.3
   },
-  "diagnosis": "Built-in MTP + qwen4_ple_ssd_offload saved 12.52 GB RAM (34.44 -> 21.92 GiB) with zero speed loss and 100% auto tool-call pass. Note: pairing stock DFlash2 with uncensored weights boosted coding to 154.9 tok/s but sank Chinese to 86.3 tok/s.",
-  "source_note": "Manual verified probe: hand-run on the operator's own machine (2026-12-20). Only the sub-cases listed under cases were tested; tok/s figures are reproduced verbatim from the same benchmark session. No public evidence post linked.",
+  "diagnosis": "12/12 harness cases passed under tool_choice=auto at reasoning_effort=low. Built-in MTP + qwen4_ple_ssd_offload saved 12.52 GB RAM (34.44 -> 21.92 GiB) with zero speed loss and a 100% auto tool-call pass. Note: pairing stock DFlash2 with uncensored weights boosted coding to 154.9 tok/s but sank Chinese to 86.3 tok/s.",
+  "source_note": "12-case automated harness run live on Apple M5 Pro 64GB (oMLX 0.8.7, reasoning_effort=low) on 2026-12-23; throughput metrics reproduced verbatim from the 2026-12-20 benchmark session on the same weights and engine. No public evidence post linked.",
   "evidence_url": "",
   "cases": [
     {
-      "case_id": "single_leading_zero_think_off",
+      "case_id": "single_leading_zero",
       "category": "single",
       "passed": true,
-      "latency_ms": null,
-      "prompt_tokens": null,
-      "completion_tokens": null,
-      "reason": "ok",
-      "note": "08:00 preserved (thinking off)"
+      "latency_ms": 1663,
+      "prompt_tokens": 468,
+      "completion_tokens": 41,
+      "reason": "ok"
     },
     {
-      "case_id": "single_leading_zero_think_on",
+      "case_id": "single_zh_args",
       "category": "single",
+      "passed": true,
+      "latency_ms": 778,
+      "prompt_tokens": 460,
+      "completion_tokens": 44,
+      "reason": "ok"
+    },
+    {
+      "case_id": "parallel_two_tools",
+      "category": "parallel",
+      "passed": true,
+      "latency_ms": 874,
+      "prompt_tokens": 332,
+      "completion_tokens": 59,
+      "reason": "ok"
+    },
+    {
+      "case_id": "multi_turn_roundtrip",
+      "category": "multi_turn",
+      "passed": true,
+      "latency_ms": 1219,
+      "prompt_tokens": 953,
+      "completion_tokens": 56,
+      "reason": "ok"
+    },
+    {
+      "case_id": "enum_strict",
+      "category": "schema",
+      "passed": true,
+      "latency_ms": 799,
+      "prompt_tokens": 413,
+      "completion_tokens": 48,
+      "reason": "ok"
+    },
+    {
+      "case_id": "nested_json_args",
+      "category": "schema",
+      "passed": true,
+      "latency_ms": 1279,
+      "prompt_tokens": 527,
+      "completion_tokens": 91,
+      "reason": "ok"
+    },
+    {
+      "case_id": "optional_omitted",
+      "category": "schema",
+      "passed": true,
+      "latency_ms": 584,
+      "prompt_tokens": 364,
+      "completion_tokens": 27,
+      "reason": "ok"
+    },
+    {
+      "case_id": "restraint_math",
+      "category": "restraint",
+      "passed": true,
+      "latency_ms": 462,
+      "prompt_tokens": 594,
+      "completion_tokens": 8,
+      "reason": "ok"
+    },
+    {
+      "case_id": "restraint_chat_zh",
+      "category": "restraint",
+      "passed": true,
+      "latency_ms": 1030,
+      "prompt_tokens": 588,
+      "completion_tokens": 53,
+      "reason": "ok"
+    },
+    {
+      "case_id": "numeric_types",
+      "category": "numeric",
+      "passed": true,
+      "latency_ms": 940,
+      "prompt_tokens": 398,
+      "completion_tokens": 62,
+      "reason": "ok"
+    },
+    {
+      "case_id": "ambiguous_tool_pick",
+      "category": "selection",
+      "passed": true,
+      "latency_ms": 765,
+      "prompt_tokens": 875,
+      "completion_tokens": 31,
+      "reason": "ok"
+    },
+    {
+      "case_id": "forced_vs_auto_canary",
+      "category": "canary",
       "passed": true,
       "latency_ms": null,
       "prompt_tokens": null,
       "completion_tokens": null,
       "reason": "ok",
-      "note": "08:00 preserved (thinking on)"
+      "skipped_auto_passed": true,
+      "forced_fallback_passed": null
     }
   ]
 }

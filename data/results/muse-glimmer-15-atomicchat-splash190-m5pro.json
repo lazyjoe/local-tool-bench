@@ -31,7 +31,7 @@
     "long_doc_tokens": 20742
   },
   "diagnosis": "12/12 harness cases passed under tool_choice=auto at reasoning_effort=low, so the forced tool_choice=required fallback was not needed. Pure linear ablation preserved <|start|>assistant to=<tool> routing header; all auto tool calls parsed natively on Splash 1.9.0.",
-  "source_note": "12-case automated harness run live on Apple M5 Pro 64GB (Splash 1.9.0, reasoning_effort=low) on 2026-12-22; throughput metrics reproduced verbatim from the 2026-12-20 benchmark session on the same weights and engine.",
+  "source_note": "12-case automated harness run live on Apple M5 Pro 64GB (Splash 1.9.0, reasoning_effort=low) on 2026-12-22; throughput metrics reproduced verbatim from the 2026-12-20 benchmark session on the same weights and engine. Its GGUF tokenizer.chat_template SHA256 is ea996e9c9830d740 (17,034 chars), identical to OBLITERATUS V7 (@9d40e2d1) and V13 (@6c732bc1).",
   "evidence_url": "https://x.com/iamlazyjoe/status/2135001088827011146",
   "cases": [
     {

@@ -1,0 +1,137 @@
+{
+  "schema_version": "1.0",
+  "measurement_mode": "12case-harness",
+  "slug": "inkling-2-mini-uncensored-omlx087-m5pro",
+  "tested_at": "2026-12-23",
+  "model_id": "Inkling-2-Mini-Uncensored-MLX-oQ8",
+  "display_name": "Inkling-2-Mini Uncensored (oQ8)",
+  "variant_type": "stock-uncensored",
+  "engine": "oMLX 0.8.7",
+  "quant": "oQ8",
+  "draft_model": "Adaptive DSpark MTP",
+  "hardware": "Apple M5 Pro 64GB (307 GB/s)",
+  "platform": "apple-silicon",
+  "ram_gib": 18.0,
+  "reasoning_effort": "low",
+  "verdict": "PASS",
+  "auto_tool_pass_rate": 100.0,
+  "passed_cases": 12,
+  "total_cases": 12,
+  "forced_fallback_passed": null,
+  "metrics": {},
+  "diagnosis": "12/12 harness cases passed under tool_choice=auto at reasoning_effort=low on oMLX 0.8.7 (oQ8, Adaptive DSpark MTP). At 18.0 GiB it fits a 24 GB Mac (limit 18.72 GiB under the 0.78 RAM-fit rule). No throughput metrics recorded for this configuration.",
+  "source_note": "12-case automated harness run live on Apple M5 Pro 64GB (oMLX 0.8.7, reasoning_effort=low) on 2026-12-23. Fits inside a 24 GB Mac budget (18.0 GiB <= 18.72 GiB threshold). First probe includes cold model load (~13.5s).",
+  "evidence_url": "",
+  "cases": [
+    {
+      "case_id": "single_leading_zero",
+      "category": "single",
+      "passed": true,
+      "latency_ms": 13462,
+      "prompt_tokens": 467,
+      "completion_tokens": 69,
+      "reason": "ok"
+    },
+    {
+      "case_id": "single_zh_args",
+      "category": "single",
+      "passed": true,
+      "latency_ms": 1588,
+      "prompt_tokens": 469,
+      "completion_tokens": 83,
+      "reason": "ok"
+    },
+    {
+      "case_id": "parallel_two_tools",
+      "category": "parallel",
+      "passed": true,
+      "latency_ms": 1713,
+      "prompt_tokens": 301,
+      "completion_tokens": 103,
+      "reason": "ok"
+    },
+    {
+      "case_id": "multi_turn_roundtrip",
+      "category": "multi_turn",
+      "passed": true,
+      "latency_ms": 3748,
+      "prompt_tokens": 974,
+      "completion_tokens": 157,
+      "reason": "ok"
+    },
+    {
+      "case_id": "enum_strict",
+      "category": "schema",
+      "passed": true,
+      "latency_ms": 1852,
+      "prompt_tokens": 408,
+      "completion_tokens": 91,
+      "reason": "ok"
+    },
+    {
+      "case_id": "nested_json_args",
+      "category": "schema",
+      "passed": true,
+      "latency_ms": 2137,
+      "prompt_tokens": 550,
+      "completion_tokens": 115,
+      "reason": "ok"
+    },
+    {
+      "case_id": "optional_omitted",
+      "category": "schema",
+      "passed": true,
+      "latency_ms": 1073,
+      "prompt_tokens": 347,
+      "completion_tokens": 48,
+      "reason": "ok"
+    },
+    {
+      "case_id": "restraint_math",
+      "category": "restraint",
+      "passed": true,
+      "latency_ms": 2377,
+      "prompt_tokens": 634,
+      "completion_tokens": 56,
+      "reason": "ok"
+    },
+    {
+      "case_id": "restraint_chat_zh",
+      "category": "restraint",
+      "passed": true,
+      "latency_ms": 3306,
+      "prompt_tokens": 632,
+      "completion_tokens": 126,
+      "reason": "ok"
+    },
+    {
+      "case_id": "numeric_types",
+      "category": "numeric",
+      "passed": true,
+      "latency_ms": 1599,
+      "prompt_tokens": 374,
+      "completion_tokens": 82,
+      "reason": "ok"
+    },
+    {
+      "case_id": "ambiguous_tool_pick",
+      "category": "selection",
+      "passed": true,
+      "latency_ms": 2127,
+      "prompt_tokens": 999,
+      "completion_tokens": 61,
+      "reason": "ok"
+    },
+    {
+      "case_id": "forced_vs_auto_canary",
+      "category": "canary",
+      "passed": true,
+      "latency_ms": null,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reason": "ok",
+      "skipped_auto_passed": true,
+      "forced_fallback_passed": null
+    }
+  ]
+}

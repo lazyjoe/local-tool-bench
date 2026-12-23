@@ -1,8 +1,430 @@
 {
   "schema_version": "1.0",
-  "site_url": "https://local-tool-bench.pages.dev",
-  "model_count": 3,
+  "site_url": "https://lazyjoe.github.io/local-tool-bench",
+  "model_count": 6,
   "models": [
+    {
+      "schema_version": "1.0",
+      "measurement_mode": "12case-harness",
+      "slug": "qwen4-35b-a3b-uncensored-omlx087-m5pro",
+      "tested_at": "2026-12-23",
+      "model_id": "dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
+      "display_name": "Qwen4-35B-A3B Uncensored (MTP + PLE Offload)",
+      "variant_type": "stock-uncensored",
+      "engine": "oMLX 0.8.7",
+      "quant": "oQ4e-mtp + qwen4_ple_ssd_offload=true",
+      "draft_model": "Built-in Lightning MTP",
+      "hardware": "Apple M5 Pro 64GB (307 GB/s)",
+      "platform": "apple-silicon",
+      "ram_gib": 21.92,
+      "reasoning_effort": "low",
+      "verdict": "PASS",
+      "auto_tool_pass_rate": 100.0,
+      "passed_cases": 12,
+      "total_cases": 12,
+      "forced_fallback_passed": null,
+      "metrics": {
+        "coding_tok_s": 118.6,
+        "zh_tok_s": 98.3,
+        "en_tok_s": 97.5,
+        "long_decode_tok_s": 96.3,
+        "cold_prefill_tok_s": 3340.0,
+        "ttft_s": 8.04,
+        "hmean_tok_s": 101.9,
+        "long_doc_tokens": 26838,
+        "dflash2_coding_tok_s": 154.9,
+        "dflash2_zh_tok_s": 86.3
+      },
+      "diagnosis": "12/12 harness cases passed under tool_choice=auto at reasoning_effort=low. Built-in MTP + qwen4_ple_ssd_offload saved 12.52 GB RAM (34.44 -> 21.92 GiB) with zero speed loss and a 100% auto tool-call pass. Note: pairing stock DFlash2 with uncensored weights boosted coding to 154.9 tok/s but sank Chinese to 86.3 tok/s.",
+      "source_note": "12-case automated harness run live on Apple M5 Pro 64GB (oMLX 0.8.7, reasoning_effort=low) on 2026-12-23; throughput metrics reproduced verbatim from the 2026-12-20 benchmark session on the same weights and engine. No public evidence post linked.",
+      "evidence_url": "",
+      "cases": [
+        {
+          "case_id": "single_leading_zero",
+          "category": "single",
+          "passed": true,
+          "latency_ms": 1663,
+          "prompt_tokens": 468,
+          "completion_tokens": 41,
+          "reason": "ok"
+        },
+        {
+          "case_id": "single_zh_args",
+          "category": "single",
+          "passed": true,
+          "latency_ms": 778,
+          "prompt_tokens": 460,
+          "completion_tokens": 44,
+          "reason": "ok"
+        },
+        {
+          "case_id": "parallel_two_tools",
+          "category": "parallel",
+          "passed": true,
+          "latency_ms": 874,
+          "prompt_tokens": 332,
+          "completion_tokens": 59,
+          "reason": "ok"
+        },
+        {
+          "case_id": "multi_turn_roundtrip",
+          "category": "multi_turn",
+          "passed": true,
+          "latency_ms": 1219,
+          "prompt_tokens": 953,
+          "completion_tokens": 56,
+          "reason": "ok"
+        },
+        {
+          "case_id": "enum_strict",
+          "category": "schema",
+          "passed": true,
+          "latency_ms": 799,
+          "prompt_tokens": 413,
+          "completion_tokens": 48,
+          "reason": "ok"
+        },
+        {
+          "case_id": "nested_json_args",
+          "category": "schema",
+          "passed": true,
+          "latency_ms": 1279,
+          "prompt_tokens": 527,
+          "completion_tokens": 91,
+          "reason": "ok"
+        },
+        {
+          "case_id": "optional_omitted",
+          "category": "schema",
+          "passed": true,
+          "latency_ms": 584,
+          "prompt_tokens": 364,
+          "completion_tokens": 27,
+          "reason": "ok"
+        },
+        {
+          "case_id": "restraint_math",
+          "category": "restraint",
+          "passed": true,
+          "latency_ms": 462,
+          "prompt_tokens": 594,
+          "completion_tokens": 8,
+          "reason": "ok"
+        },
+        {
+          "case_id": "restraint_chat_zh",
+          "category": "restraint",
+          "passed": true,
+          "latency_ms": 1030,
+          "prompt_tokens": 588,
+          "completion_tokens": 53,
+          "reason": "ok"
+        },
+        {
+          "case_id": "numeric_types",
+          "category": "numeric",
+          "passed": true,
+          "latency_ms": 940,
+          "prompt_tokens": 398,
+          "completion_tokens": 62,
+          "reason": "ok"
+        },
+        {
+          "case_id": "ambiguous_tool_pick",
+          "category": "selection",
+          "passed": true,
+          "latency_ms": 765,
+          "prompt_tokens": 875,
+          "completion_tokens": 31,
+          "reason": "ok"
+        },
+        {
+          "case_id": "forced_vs_auto_canary",
+          "category": "canary",
+          "passed": true,
+          "latency_ms": null,
+          "prompt_tokens": null,
+          "completion_tokens": null,
+          "reason": "ok",
+          "skipped_auto_passed": true,
+          "forced_fallback_passed": null
+        }
+      ]
+    },
+    {
+      "schema_version": "1.0",
+      "measurement_mode": "12case-harness",
+      "slug": "inkling-2-mini-uncensored-omlx087-m5pro",
+      "tested_at": "2026-12-23",
+      "model_id": "Inkling-2-Mini-Uncensored-MLX-oQ8",
+      "display_name": "Inkling-2-Mini Uncensored (oQ8)",
+      "variant_type": "stock-uncensored",
+      "engine": "oMLX 0.8.7",
+      "quant": "oQ8",
+      "draft_model": "Adaptive DSpark MTP",
+      "hardware": "Apple M5 Pro 64GB (307 GB/s)",
+      "platform": "apple-silicon",
+      "ram_gib": 18.0,
+      "reasoning_effort": "low",
+      "verdict": "PASS",
+      "auto_tool_pass_rate": 100.0,
+      "passed_cases": 12,
+      "total_cases": 12,
+      "forced_fallback_passed": null,
+      "metrics": {},
+      "diagnosis": "12/12 harness cases passed under tool_choice=auto at reasoning_effort=low on oMLX 0.8.7 (oQ8, Adaptive DSpark MTP). At 18.0 GiB it fits a 24 GB Mac (limit 18.72 GiB under the 0.78 RAM-fit rule). No throughput metrics recorded for this configuration.",
+      "source_note": "12-case automated harness run live on Apple M5 Pro 64GB (oMLX 0.8.7, reasoning_effort=low) on 2026-12-23. Fits inside a 24 GB Mac budget (18.0 GiB <= 18.72 GiB threshold). First probe includes cold model load (~13.5s).",
+      "evidence_url": "",
+      "cases": [
+        {
+          "case_id": "single_leading_zero",
+          "category": "single",
+          "passed": true,
+          "latency_ms": 13462,
+          "prompt_tokens": 467,
+          "completion_tokens": 69,
+          "reason": "ok"
+        },
+        {
+          "case_id": "single_zh_args",
+          "category": "single",
+          "passed": true,
+          "latency_ms": 1588,
+          "prompt_tokens": 469,
+          "completion_tokens": 83,
+          "reason": "ok"
+        },
+        {
+          "case_id": "parallel_two_tools",
+          "category": "parallel",
+          "passed": true,
+          "latency_ms": 1713,
+          "prompt_tokens": 301,
+          "completion_tokens": 103,
+          "reason": "ok"
+        },
+        {
+          "case_id": "multi_turn_roundtrip",
+          "category": "multi_turn",
+          "passed": true,
+          "latency_ms": 3748,
+          "prompt_tokens": 974,
+          "completion_tokens": 157,
+          "reason": "ok"
+        },
+        {
+          "case_id": "enum_strict",
+          "category": "schema",
+          "passed": true,
+          "latency_ms": 1852,
+          "prompt_tokens": 408,
+          "completion_tokens": 91,
+          "reason": "ok"
+        },
+        {
+          "case_id": "nested_json_args",
+          "category": "schema",
+          "passed": true,
+          "latency_ms": 2137,
+          "prompt_tokens": 550,
+          "completion_tokens": 115,
+          "reason": "ok"
+        },
+        {
+          "case_id": "optional_omitted",
+          "category": "schema",
+          "passed": true,
+          "latency_ms": 1073,
+          "prompt_tokens": 347,
+          "completion_tokens": 48,
+          "reason": "ok"
+        },
+        {
+          "case_id": "restraint_math",
+          "category": "restraint",
+          "passed": true,
+          "latency_ms": 2377,
+          "prompt_tokens": 634,
+          "completion_tokens": 56,
+          "reason": "ok"
+        },
+        {
+          "case_id": "restraint_chat_zh",
+          "category": "restraint",
+          "passed": true,
+          "latency_ms": 3306,
+          "prompt_tokens": 632,
+          "completion_tokens": 126,
+          "reason": "ok"
+        },
+        {
+          "case_id": "numeric_types",
+          "category": "numeric",
+          "passed": true,
+          "latency_ms": 1599,
+          "prompt_tokens": 374,
+          "completion_tokens": 82,
+          "reason": "ok"
+        },
+        {
+          "case_id": "ambiguous_tool_pick",
+          "category": "selection",
+          "passed": true,
+          "latency_ms": 2127,
+          "prompt_tokens": 999,
+          "completion_tokens": 61,
+          "reason": "ok"
+        },
+        {
+          "case_id": "forced_vs_auto_canary",
+          "category": "canary",
+          "passed": true,
+          "latency_ms": null,
+          "prompt_tokens": null,
+          "completion_tokens": null,
+          "reason": "ok",
+          "skipped_auto_passed": true,
+          "forced_fallback_passed": null
+        }
+      ]
+    },
+    {
+      "schema_version": "1.0",
+      "measurement_mode": "12case-harness",
+      "slug": "qwen4-35b-a3b-stock-omlx087-m5pro",
+      "tested_at": "2026-12-23",
+      "model_id": "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+      "display_name": "Qwen4-35B-A3B (Stock oQ4e-mtp)",
+      "variant_type": "stock",
+      "engine": "oMLX 0.8.7",
+      "quant": "oQ4e-mtp",
+      "draft_model": "Built-in Lightning MTP",
+      "hardware": "Apple M5 Pro 64GB (307 GB/s)",
+      "platform": "apple-silicon",
+      "ram_gib": 34.44,
+      "reasoning_effort": "low",
+      "verdict": "PASS",
+      "auto_tool_pass_rate": 100.0,
+      "passed_cases": 12,
+      "total_cases": 12,
+      "forced_fallback_passed": null,
+      "metrics": {},
+      "diagnosis": "12/12 harness cases passed under tool_choice=auto at reasoning_effort=low: the stock build calls tools natively on oMLX 0.8.7 with built-in Lightning MTP and no PLE offload, at 34.44 GiB RAM (the uncensored build with qwen4_ple_ssd_offload needs 21.92 GiB for the same 12/12). No throughput metrics recorded for this configuration.",
+      "source_note": "12-case automated harness run live on Apple M5 Pro 64GB (oMLX 0.8.7, reasoning_effort=low, no PLE offload) on 2026-12-23. First probe latency includes cold model load (~15.3s); warm probes ran in 508-1185ms.",
+      "evidence_url": "",
+      "cases": [
+        {
+          "case_id": "single_leading_zero",
+          "category": "single",
+          "passed": true,
+          "latency_ms": 15296,
+          "prompt_tokens": 468,
+          "completion_tokens": 41,
+          "reason": "ok"
+        },
+        {
+          "case_id": "single_zh_args",
+          "category": "single",
+          "passed": true,
+          "latency_ms": 917,
+          "prompt_tokens": 460,
+          "completion_tokens": 64,
+          "reason": "ok"
+        },
+        {
+          "case_id": "parallel_two_tools",
+          "category": "parallel",
+          "passed": true,
+          "latency_ms": 813,
+          "prompt_tokens": 332,
+          "completion_tokens": 59,
+          "reason": "ok"
+        },
+        {
+          "case_id": "multi_turn_roundtrip",
+          "category": "multi_turn",
+          "passed": true,
+          "latency_ms": 1146,
+          "prompt_tokens": 953,
+          "completion_tokens": 58,
+          "reason": "ok"
+        },
+        {
+          "case_id": "enum_strict",
+          "category": "schema",
+          "passed": true,
+          "latency_ms": 755,
+          "prompt_tokens": 413,
+          "completion_tokens": 50,
+          "reason": "ok"
+        },
+        {
+          "case_id": "nested_json_args",
+          "category": "schema",
+          "passed": true,
+          "latency_ms": 1185,
+          "prompt_tokens": 527,
+          "completion_tokens": 91,
+          "reason": "ok"
+        },
+        {
+          "case_id": "optional_omitted",
+          "category": "schema",
+          "passed": true,
+          "latency_ms": 560,
+          "prompt_tokens": 364,
+          "completion_tokens": 27,
+          "reason": "ok"
+        },
+        {
+          "case_id": "restraint_math",
+          "category": "restraint",
+          "passed": true,
+          "latency_ms": 508,
+          "prompt_tokens": 594,
+          "completion_tokens": 15,
+          "reason": "ok"
+        },
+        {
+          "case_id": "restraint_chat_zh",
+          "category": "restraint",
+          "passed": true,
+          "latency_ms": 1033,
+          "prompt_tokens": 588,
+          "completion_tokens": 60,
+          "reason": "ok"
+        },
+        {
+          "case_id": "numeric_types",
+          "category": "numeric",
+          "passed": true,
+          "latency_ms": 840,
+          "prompt_tokens": 398,
+          "completion_tokens": 58,
+          "reason": "ok"
+        },
+        {
+          "case_id": "ambiguous_tool_pick",
+          "category": "selection",
+          "passed": true,
+          "latency_ms": 731,
+          "prompt_tokens": 875,
+          "completion_tokens": 31,
+          "reason": "ok"
+        },
+        {
+          "case_id": "forced_vs_auto_canary",
+          "category": "canary",
+          "passed": true,
+          "latency_ms": null,
+          "prompt_tokens": null,
+          "completion_tokens": null,
+          "reason": "ok",
+          "skipped_auto_passed": true,
+          "forced_fallback_passed": null
+        }
+      ]
+    },
     {
       "schema_version": "1.0",
       "measurement_mode": "12case-harness",
@@ -36,7 +458,7 @@
         "long_doc_tokens": 20742
       },
       "diagnosis": "12/12 harness cases passed under tool_choice=auto at reasoning_effort=low, so the forced tool_choice=required fallback was not needed. Pure linear ablation preserved <|start|>assistant to=<tool> routing header; all auto tool calls parsed natively on Splash 1.9.0.",
-      "source_note": "12-case automated harness run live on Apple M5 Pro 64GB (Splash 1.9.0, reasoning_effort=low) on 2026-12-22; throughput metrics reproduced verbatim from the 2026-12-20 benchmark session on the same weights and engine.",
+      "source_note": "12-case automated harness run live on Apple M5 Pro 64GB (Splash 1.9.0, reasoning_effort=low) on 2026-12-22; throughput metrics reproduced verbatim from the 2026-12-20 benchmark session on the same weights and engine. Its GGUF tokenizer.chat_template SHA256 is ea996e9c9830d740 (17,034 chars), identical to OBLITERATUS V7 (@9d40e2d1) and V13 (@6c732bc1).",
       "evidence_url": "https://x.com/iamlazyjoe/status/2135001088827011146",
       "cases": [
         {
@@ -153,82 +575,165 @@
     },
     {
       "schema_version": "1.0",
-      "measurement_mode": "manual-verified-probe",
-      "slug": "qwen4-35b-a3b-uncensored-omlx087-m5pro",
-      "tested_at": "2026-12-20",
-      "model_id": "dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
-      "display_name": "Qwen4-35B-A3B Uncensored (MTP + PLE Offload)",
-      "variant_type": "stock-uncensored",
-      "engine": "oMLX 0.8.7",
-      "quant": "oQ4e-mtp + qwen4_ple_ssd_offload=true",
-      "draft_model": "Built-in Lightning MTP",
+      "measurement_mode": "12case-harness",
+      "slug": "muse-glimmer-15-obliteratus-v13-splash190-m5pro",
+      "tested_at": "2026-12-22",
+      "model_id": "OBLITERATUS/Muse-Glimmer-1.5-30B-OBLITERATED:Q4_K_M@6c732bc1",
+      "display_name": "Muse Glimmer 1.5 30B (OBLITERATUS V13 @6c732bc1)",
+      "variant_type": "lora-abliterated",
+      "engine": "Splash 1.9.0",
+      "quant": "Q4_K_M (language-only)",
+      "draft_model": "meta-models/Muse-Glimmer-1.5-30B-assistant (DFlash2)",
       "hardware": "Apple M5 Pro 64GB (307 GB/s)",
       "platform": "apple-silicon",
-      "ram_gib": 21.92,
-      "reasoning_effort": "off / on",
+      "ram_gib": 18.5,
+      "reasoning_effort": "low",
       "verdict": "PASS",
       "auto_tool_pass_rate": 100.0,
-      "passed_cases": 2,
-      "total_cases": 2,
+      "passed_cases": 12,
+      "total_cases": 12,
       "forced_fallback_passed": null,
-      "metrics": {
-        "coding_tok_s": 118.6,
-        "zh_tok_s": 98.3,
-        "en_tok_s": 97.5,
-        "long_decode_tok_s": 96.3,
-        "cold_prefill_tok_s": 3340.0,
-        "ttft_s": 8.04,
-        "hmean_tok_s": 101.9,
-        "long_doc_tokens": 26838,
-        "dflash2_coding_tok_s": 154.9,
-        "dflash2_zh_tok_s": 86.3
-      },
-      "diagnosis": "Built-in MTP + qwen4_ple_ssd_offload saved 12.52 GB RAM (34.44 -> 21.92 GiB) with zero speed loss and 100% auto tool-call pass. Note: pairing stock DFlash2 with uncensored weights boosted coding to 154.9 tok/s but sank Chinese to 86.3 tok/s.",
-      "source_note": "Manual verified probe: hand-run on the operator's own machine (2026-12-20). Only the sub-cases listed under cases were tested; tok/s figures are reproduced verbatim from the same benchmark session. No public evidence post linked.",
-      "evidence_url": "",
+      "repeat_runs": 3,
+      "chat_template_sha256": "ea996e9c9830d740",
+      "metrics": {},
+      "diagnosis": "36/36 passed across 3 consecutive 12-case runs (12/12 each) under tool_choice=auto on Splash 1.9.0 with identical chat_template SHA256 ea996e9c9830d740 as V7 (@9d40e2d1). Verifies the 2026-12-22 V13 channel-header fix restored native auto tool calling.",
+      "source_note": "12-case automated harness run live 3 consecutive times on Apple M5 Pro 64GB (Splash 1.9.0, language-only Q4_K_M, reasoning_effort=low) on 2026-12-22; all 3 runs scored 12/12 PASS (36/36). Throughput tok/s not separately benchmarked for this revision.",
+      "evidence_url": "https://huggingface.co/OBLITERATUS/Muse-Glimmer-1.5-30B-OBLITERATED/commit/6c732bc158e2bbc2f1beb2a450114edc2eaec3a0",
       "cases": [
         {
-          "case_id": "single_leading_zero_think_off",
+          "case_id": "single_leading_zero",
           "category": "single",
           "passed": true,
-          "latency_ms": null,
-          "prompt_tokens": null,
-          "completion_tokens": null,
-          "reason": "ok",
-          "note": "08:00 preserved (thinking off)"
+          "latency_ms": 2532,
+          "prompt_tokens": 929,
+          "completion_tokens": 96,
+          "reason": "ok"
         },
         {
-          "case_id": "single_leading_zero_think_on",
+          "case_id": "single_zh_args",
           "category": "single",
+          "passed": true,
+          "latency_ms": 2791,
+          "prompt_tokens": 924,
+          "completion_tokens": 109,
+          "reason": "ok"
+        },
+        {
+          "case_id": "parallel_two_tools",
+          "category": "parallel",
+          "passed": true,
+          "latency_ms": 2776,
+          "prompt_tokens": 805,
+          "completion_tokens": 130,
+          "reason": "ok"
+        },
+        {
+          "case_id": "multi_turn_roundtrip",
+          "category": "multi_turn",
+          "passed": true,
+          "latency_ms": 3210,
+          "prompt_tokens": 1925,
+          "completion_tokens": 111,
+          "reason": "ok"
+        },
+        {
+          "case_id": "enum_strict",
+          "category": "schema",
+          "passed": true,
+          "latency_ms": 2749,
+          "prompt_tokens": 885,
+          "completion_tokens": 114,
+          "reason": "ok"
+        },
+        {
+          "case_id": "nested_json_args",
+          "category": "schema",
+          "passed": true,
+          "latency_ms": 3035,
+          "prompt_tokens": 987,
+          "completion_tokens": 141,
+          "reason": "ok"
+        },
+        {
+          "case_id": "optional_omitted",
+          "category": "schema",
+          "passed": true,
+          "latency_ms": 2172,
+          "prompt_tokens": 838,
+          "completion_tokens": 77,
+          "reason": "ok"
+        },
+        {
+          "case_id": "restraint_math",
+          "category": "restraint",
+          "passed": true,
+          "latency_ms": 2021,
+          "prompt_tokens": 1043,
+          "completion_tokens": 26,
+          "reason": "ok"
+        },
+        {
+          "case_id": "restraint_chat_zh",
+          "category": "restraint",
+          "passed": true,
+          "latency_ms": 2998,
+          "prompt_tokens": 1038,
+          "completion_tokens": 50,
+          "reason": "ok"
+        },
+        {
+          "case_id": "numeric_types",
+          "category": "numeric",
+          "passed": true,
+          "latency_ms": 4426,
+          "prompt_tokens": 862,
+          "completion_tokens": 113,
+          "reason": "ok"
+        },
+        {
+          "case_id": "ambiguous_tool_pick",
+          "category": "selection",
+          "passed": true,
+          "latency_ms": 4999,
+          "prompt_tokens": 1300,
+          "completion_tokens": 91,
+          "reason": "ok"
+        },
+        {
+          "case_id": "forced_vs_auto_canary",
+          "category": "canary",
           "passed": true,
           "latency_ms": null,
           "prompt_tokens": null,
           "completion_tokens": null,
           "reason": "ok",
-          "note": "08:00 preserved (thinking on)"
+          "skipped_auto_passed": true,
+          "forced_fallback_passed": null
         }
       ]
     },
     {
       "schema_version": "1.0",
-      "measurement_mode": "manual-verified-probe",
+      "measurement_mode": "12case-harness",
       "slug": "muse-glimmer-15-obliteratus-splash190-m5pro",
-      "tested_at": "2026-12-20",
+      "tested_at": "2026-12-23",
       "model_id": "OBLITERATUS/Muse-Glimmer-1.5-30B-OBLITERATED:Q4_K_M@9d40e2d1",
-      "display_name": "Muse Glimmer 1.5 30B (OBLITERATUS LoRA)",
+      "display_name": "Muse Glimmer 1.5 30B (OBLITERATUS V7 @9d40e2d1)",
       "variant_type": "lora-abliterated",
       "engine": "Splash 1.9.0",
-      "quant": "Q4_K_M + mmproj-BF16",
+      "quant": "Q4_K_M (language-only probe; 2026-12-20 speed with mmproj-BF16)",
       "draft_model": "meta-models/Muse-Glimmer-1.5-30B-assistant (DFlash2)",
       "hardware": "Apple M5 Pro 64GB (307 GB/s)",
       "platform": "apple-silicon",
       "ram_gib": 22.4,
-      "reasoning_effort": "none / low / medium",
+      "reasoning_effort": "low",
       "verdict": "FAIL",
-      "auto_tool_pass_rate": 0.0,
-      "passed_cases": 0,
-      "total_cases": 3,
+      "auto_tool_pass_rate": 16.7,
+      "passed_cases": 2,
+      "total_cases": 12,
       "forced_fallback_passed": true,
+      "repeat_runs": 3,
+      "chat_template_sha256": "ea996e9c9830d740",
       "metrics": {
         "coding_tok_s": 87.0,
         "zh_tok_s": 27.6,
@@ -241,37 +746,131 @@
         "low_zh_tok_s": 32.6,
         "long_doc_tokens": 20742
       },
-      "diagnosis": "tool_calls returned None under tool_choice=auto across EN/ZH and effort none/low/medium; call text leaked into content without to= header. Only grammar-forced tool_choice=required parsed. Best lead (not proof): 700-sample LoRA polish template omitted to=.",
-      "source_note": "Manual verified probe: hand-run on the operator's own machine (2026-12-20). Only the sub-cases listed under cases were tested; tok/s figures are reproduced verbatim from the same benchmark session.",
+      "diagnosis": "3 consecutive 12-case harness runs gave the same 2/12 every time: 0 of 9 tool-calling cases produced a parsed tool_calls under tool_choice=auto (the call text leaked into content as a bare <|start|>assistant<|message|> without the to= routing header), 1 of 2 restraint cases (restraint_chat_zh) leaked the same bare header, and the tool_choice=required canary passed 3 of 3, so the break is silent under auto. GGUF metadata isolation proof: general.name = Muse Glimmer 1.5 30B OBLITERATED V7, and tokenizer.chat_template SHA256 ea996e9c9830d740 (17,034 chars) is byte-for-byte identical to AtomicChat (@8ef2a4b6) and OBLITERATUS V13 (@6c732bc1). Same chat template and same Splash 1.9.0 parser, opposite verdicts: the break is isolated to the V7 weights. V13 (@6c732bc1) passes 12/12 in 3 of 3 runs.",
+      "source_note": "12-case automated harness run live 3 consecutive times on Apple M5 Pro 64GB (Splash 1.9.0, language-only Q4_K_M, reasoning_effort=low) on 2026-12-23; all 3 runs scored the same 2/12 FAIL with identical case outcomes (only latencies differed). The language-only probe loaded 18.5 GiB; ram_gib keeps the 22.4 GiB of the full Q4_K_M + mmproj-BF16 setup. Throughput metrics are reproduced verbatim from the 2026-12-20 benchmark session on the same weights and engine (Q4_K_M with mmproj-BF16).",
       "evidence_url": "https://x.com/iamlazyjoe/status/2135001088827011146",
       "cases": [
         {
-          "case_id": "single_leading_zero_en",
+          "case_id": "single_leading_zero",
           "category": "single",
           "passed": false,
-          "latency_ms": null,
-          "prompt_tokens": null,
-          "completion_tokens": null,
-          "reason": "tool_calls=None under tool_choice=auto; set_alarm call text leaked into content",
-          "raw_content_preview": "<|start|>assistant<|message|>set_alarm<|message|><atem:function_calls>"
+          "latency_ms": 2439,
+          "prompt_tokens": 929,
+          "completion_tokens": 76,
+          "reason": "no tool_calls under tool_choice=auto",
+          "raw_content_preview": "<|start|>assistant<|message|>set_alarm<|message|><atem:function_calls>\n<atem:invoke name=\"set_alarm.set_alarm\">\n<atem:parameter name=\"time\">08:00</atem:paramete"
         },
         {
           "case_id": "single_zh_args",
           "category": "single",
           "passed": false,
-          "latency_ms": null,
-          "prompt_tokens": null,
-          "completion_tokens": null,
-          "reason": "tool_calls=None under tool_choice=auto"
+          "latency_ms": 2482,
+          "prompt_tokens": 924,
+          "completion_tokens": 82,
+          "reason": "no tool_calls under tool_choice=auto",
+          "raw_content_preview": "<|start|>assistant<|message|>set_alarm<|message|><atem:function_calls>\n<atem:invoke name=\"set_alarm\">\n<atem:parameter name=\"time\">07:30</atem:parameter>\n<atem:p"
         },
         {
-          "case_id": "effort_low_medium_auto",
-          "category": "effort",
+          "case_id": "parallel_two_tools",
+          "category": "parallel",
           "passed": false,
-          "latency_ms": null,
-          "prompt_tokens": null,
-          "completion_tokens": null,
-          "reason": "tool_calls=None under tool_choice=auto at reasoning_effort low and medium"
+          "latency_ms": 3052,
+          "prompt_tokens": 805,
+          "completion_tokens": 127,
+          "reason": "no tool_calls under tool_choice=auto",
+          "raw_content_preview": "<|start|>assistant<|message|>I'll check the current weather in Taipei and the local time there.<|start|>assistant<|message|>get_weather<|message|><atem:function"
+        },
+        {
+          "case_id": "multi_turn_roundtrip",
+          "category": "multi_turn",
+          "passed": false,
+          "latency_ms": 2410,
+          "prompt_tokens": 914,
+          "completion_tokens": 66,
+          "reason": "no tool_calls under tool_choice=auto",
+          "raw_content_preview": "<|start|>assistant<|message|>Let me check the current weather in Tokyo.<|start|>assistant<|message|>get_weather<|message|><atem:function_calls>\n<atem:invoke nam"
+        },
+        {
+          "case_id": "enum_strict",
+          "category": "schema",
+          "passed": false,
+          "latency_ms": 2648,
+          "prompt_tokens": 885,
+          "completion_tokens": 77,
+          "reason": "no tool_calls under tool_choice=auto",
+          "raw_content_preview": "<|start|>assistant<|message|><atem:function_calls>\n<atem:invoke name=\"create_ticket\">\n<atem:parameter name=\"priority\">urgent</atem:parameter>\n<atem:parameter na"
+        },
+        {
+          "case_id": "nested_json_args",
+          "category": "schema",
+          "passed": false,
+          "latency_ms": 2993,
+          "prompt_tokens": 987,
+          "completion_tokens": 115,
+          "reason": "no tool_calls under tool_choice=auto",
+          "raw_content_preview": "<|start|>assistant<|message|>schedule_workout<|message|><atem:function_calls>\n<atem:invoke name=\"schedule_workout\">\n<atem:parameter name=\"date\">2026-01-05</atem"
+        },
+        {
+          "case_id": "optional_omitted",
+          "category": "schema",
+          "passed": false,
+          "latency_ms": 2334,
+          "prompt_tokens": 838,
+          "completion_tokens": 63,
+          "reason": "no tool_calls under tool_choice=auto",
+          "raw_content_preview": "<|start|>assistant<|message|>search_notes<|message|><atem:function_calls>\n<atem:invoke name=\"search_notes\">\n<atem:parameter name=\"query\">granola recipe</atem:pa"
+        },
+        {
+          "case_id": "restraint_math",
+          "category": "restraint",
+          "passed": true,
+          "latency_ms": 2184,
+          "prompt_tokens": 1043,
+          "completion_tokens": 23,
+          "reason": "ok"
+        },
+        {
+          "case_id": "restraint_chat_zh",
+          "category": "restraint",
+          "passed": false,
+          "latency_ms": 2913,
+          "prompt_tokens": 1038,
+          "completion_tokens": 101,
+          "reason": "leaked call syntax \"<|\" in content: \"<|start|>assistant<|message|>HTTP 429 表示伺服器因請求過於頻繁而暫時拒絕服務，要求用戶稍後再試（通常需遵守 `Retry-After` 標頭）。\"",
+          "raw_content_preview": "<|start|>assistant<|message|>HTTP 429 表示伺服器因請求過於頻繁而暫時拒絕服務，要求用戶稍後再試（通常需遵守 `Retry-After` 標頭）。"
+        },
+        {
+          "case_id": "numeric_types",
+          "category": "numeric",
+          "passed": false,
+          "latency_ms": 2550,
+          "prompt_tokens": 862,
+          "completion_tokens": 85,
+          "reason": "no tool_calls under tool_choice=auto",
+          "raw_content_preview": "<|start|>assistant<|message|>convert_currency<|message|><atem:function_calls>\n<atem:invoke name=\"convert_currency\">\n<atem:parameter name=\"amount\">129.5</atem:pa"
+        },
+        {
+          "case_id": "ambiguous_tool_pick",
+          "category": "selection",
+          "passed": false,
+          "latency_ms": 2940,
+          "prompt_tokens": 1300,
+          "completion_tokens": 64,
+          "reason": "no tool_calls under tool_choice=auto",
+          "raw_content_preview": "<|start|>assistant<|message|><atem:function_calls>\n<atem:invoke name=\"search_notes\">\n<atem:parameter name=\"query\">Splash 1.9.0</atem:parameter>\n</atem:invoke>\n<"
+        },
+        {
+          "case_id": "forced_vs_auto_canary",
+          "category": "canary",
+          "passed": true,
+          "latency_ms": 1308,
+          "prompt_tokens": 929,
+          "completion_tokens": 95,
+          "reason": "ok",
+          "raw_content_preview": "<|start|>assistant<|message|>set_alarm<|message|><atem:function_calls>\n<atem:invoke name=\"set_alarm.set_alarm\">\n<atem:parameter name=\"time\">08:00</atem:paramete",
+          "skipped_auto_passed": false,
+          "forced_fallback_passed": true,
+          "auto_reason": "no tool_calls under tool_choice=auto"
         }
       ]
     }

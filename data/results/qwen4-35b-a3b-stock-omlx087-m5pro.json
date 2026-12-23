@@ -1,0 +1,137 @@
+{
+  "schema_version": "1.0",
+  "measurement_mode": "12case-harness",
+  "slug": "qwen4-35b-a3b-stock-omlx087-m5pro",
+  "tested_at": "2026-12-23",
+  "model_id": "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+  "display_name": "Qwen4-35B-A3B (Stock oQ4e-mtp)",
+  "variant_type": "stock",
+  "engine": "oMLX 0.8.7",
+  "quant": "oQ4e-mtp",
+  "draft_model": "Built-in Lightning MTP",
+  "hardware": "Apple M5 Pro 64GB (307 GB/s)",
+  "platform": "apple-silicon",
+  "ram_gib": 34.44,
+  "reasoning_effort": "low",
+  "verdict": "PASS",
+  "auto_tool_pass_rate": 100.0,
+  "passed_cases": 12,
+  "total_cases": 12,
+  "forced_fallback_passed": null,
+  "metrics": {},
+  "diagnosis": "12/12 harness cases passed under tool_choice=auto at reasoning_effort=low: the stock build calls tools natively on oMLX 0.8.7 with built-in Lightning MTP and no PLE offload, at 34.44 GiB RAM (the uncensored build with qwen4_ple_ssd_offload needs 21.92 GiB for the same 12/12). No throughput metrics recorded for this configuration.",
+  "source_note": "12-case automated harness run live on Apple M5 Pro 64GB (oMLX 0.8.7, reasoning_effort=low, no PLE offload) on 2026-12-23. First probe latency includes cold model load (~15.3s); warm probes ran in 508-1185ms.",
+  "evidence_url": "",
+  "cases": [
+    {
+      "case_id": "single_leading_zero",
+      "category": "single",
+      "passed": true,
+      "latency_ms": 15296,
+      "prompt_tokens": 468,
+      "completion_tokens": 41,
+      "reason": "ok"
+    },
+    {
+      "case_id": "single_zh_args",
+      "category": "single",
+      "passed": true,
+      "latency_ms": 917,
+      "prompt_tokens": 460,
+      "completion_tokens": 64,
+      "reason": "ok"
+    },
+    {
+      "case_id": "parallel_two_tools",
+      "category": "parallel",
+      "passed": true,
+      "latency_ms": 813,
+      "prompt_tokens": 332,
+      "completion_tokens": 59,
+      "reason": "ok"
+    },
+    {
+      "case_id": "multi_turn_roundtrip",
+      "category": "multi_turn",
+      "passed": true,
+      "latency_ms": 1146,
+      "prompt_tokens": 953,
+      "completion_tokens": 58,
+      "reason": "ok"
+    },
+    {
+      "case_id": "enum_strict",
+      "category": "schema",
+      "passed": true,
+      "latency_ms": 755,
+      "prompt_tokens": 413,
+      "completion_tokens": 50,
+      "reason": "ok"
+    },
+    {
+      "case_id": "nested_json_args",
+      "category": "schema",
+      "passed": true,
+      "latency_ms": 1185,
+      "prompt_tokens": 527,
+      "completion_tokens": 91,
+      "reason": "ok"
+    },
+    {
+      "case_id": "optional_omitted",
+      "category": "schema",
+      "passed": true,
+      "latency_ms": 560,
+      "prompt_tokens": 364,
+      "completion_tokens": 27,
+      "reason": "ok"
+    },
+    {
+      "case_id": "restraint_math",
+      "category": "restraint",
+      "passed": true,
+      "latency_ms": 508,
+      "prompt_tokens": 594,
+      "completion_tokens": 15,
+      "reason": "ok"
+    },
+    {
+      "case_id": "restraint_chat_zh",
+      "category": "restraint",
+      "passed": true,
+      "latency_ms": 1033,
+      "prompt_tokens": 588,
+      "completion_tokens": 60,
+      "reason": "ok"
+    },
+    {
+      "case_id": "numeric_types",
+      "category": "numeric",
+      "passed": true,
+      "latency_ms": 840,
+      "prompt_tokens": 398,
+      "completion_tokens": 58,
+      "reason": "ok"
+    },
+    {
+      "case_id": "ambiguous_tool_pick",
+      "category": "selection",
+      "passed": true,
+      "latency_ms": 731,
+      "prompt_tokens": 875,
+      "completion_tokens": 31,
+      "reason": "ok"
+    },
+    {
+      "case_id": "forced_vs_auto_canary",
+      "category": "canary",
+      "passed": true,
+      "latency_ms": null,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reason": "ok",
+      "skipped_auto_passed": true,
+      "forced_fallback_passed": null
+    }
+  ]
+}
