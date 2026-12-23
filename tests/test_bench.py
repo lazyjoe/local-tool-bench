@@ -15,9 +15,11 @@ The two probe protocols side by side (the PassPowK*, Protocol* and QuantBase* cl
 harness writes for pass^k (several phrasings per case at the server default temperature) and for the
 v1 one-prompt temperature=0 run, and what the site validates and renders when records of both sit in
 one table: micro-tags, the report pages' protocol card and per-phrasing trial lists, data.json,
-llms.txt, the comparability copy, the hero and the plot. Every pass^k record there is authentic: it
-comes from the real probe runner with only chat_once replaced by an offline fake, and it lives in a
-temporary data dir next to copies of the six seed records, never in data/results.
+llms.txt, the comparability copy, the hero and the plot. Every synthetic pass^k record there is
+authentic: it comes from the real probe runner with only chat_once replaced by an offline fake, and it
+lives in a temporary data dir next to copies of the six seed records, never in data/results. The six
+seeds themselves are mixed since 2026-12-23: four live pass^3 records (one PARTIAL) and the two
+archived one-prompt OBLITERATUS baselines.
 
 Python stdlib only; compatible with Python 3.9 and 3.11+.
 """
@@ -54,6 +56,13 @@ from bench import probe_tool_auto as probe  # noqa: E402
 
 DATA_DIR = REPO_ROOT / "data" / "results"
 SITE_URL = "https://ltb.test"
+# Protocol micro-tags, as the site spells them.
+PASS_POW_K_TAG = "pass^3 · temp=default"
+PASS_POW_K_TEMP07_TAG = "pass^3 · temp=0.7"
+PASS_POW_K5_TAG = "pass^5 · temp=default"
+ONE_PROMPT_TAG = "1-prompt · temp=0"
+ONE_PROMPT_TEMP07_TAG = "1-prompt · temp=0.7"
+HAND_RUN_TAG = "hand-run"
 
 SEED_SLUGS = [
     "muse-glimmer-15-atomicchat-splash190-m5pro",
@@ -66,12 +75,22 @@ SEED_SLUGS = [
 # Sorted leaderboard order: PASS first, then newest tested_at, then hmean_tok_s desc, then slug.
 EXPECTED_SORTED_SLUGS = [
     "qwen4-35b-a3b-uncensored-omlx087-m5pro",  # PASS, tested 2026-12-23, hmean 101.9
-    "inkling-2-mini-uncensored-omlx087-m5pro",  # PASS, tested 2026-12-23, no hmean (slug order)
+    "muse-glimmer-15-atomicchat-splash190-m5pro",  # PASS, tested 2026-12-23, hmean 47.2
     "qwen4-35b-a3b-stock-omlx087-m5pro",  # PASS, tested 2026-12-23, no hmean
-    "muse-glimmer-15-atomicchat-splash190-m5pro",  # PASS, tested 2026-12-22, hmean 47.2
     "muse-glimmer-15-obliteratus-v13-splash190-m5pro",  # PASS, tested 2026-12-22, no hmean
+    "inkling-2-mini-uncensored-omlx087-m5pro",  # PARTIAL (11/12), tested 2026-12-23
     "muse-glimmer-15-obliteratus-splash190-m5pro",  # FAIL
 ]
+# The two protocols the six records were measured with: the four live pass^3 runs of 2026-12-23 (3 everyday
+# phrasings per case at the server default temperature) and the two archived v1 one-prompt temperature=0
+# baselines of the OBLITERATUS Before/After pair, kept as committed.
+PASS_POW_K_SLUGS = [SEED_SLUGS[0], SEED_SLUGS[2], SEED_SLUGS[4], SEED_SLUGS[5]]
+LEGACY_SLUGS = [slug for slug in SEED_SLUGS if slug not in PASS_POW_K_SLUGS]
+#: The micro-tags of every leaderboard row, in order: the protocol tag, then the trial contrast where a record's
+#: whole-case and single-trial rates disagree (only Inkling-2-Mini: 11 of 12 cases, 35 of 36 trials).
+EXPECTED_TAGS = {slug: [PASS_POW_K_TAG] for slug in PASS_POW_K_SLUGS}
+EXPECTED_TAGS.update({slug: [ONE_PROMPT_TAG] for slug in LEGACY_SLUGS})
+EXPECTED_TAGS[SEED_SLUGS[5]].append("35 of 36 trials passed (97.2%)")
 EXPECTED_SITE_FILES = {
     "index.html",
     "style.css",
@@ -93,22 +112,25 @@ VERIFIED_NUMBERS = ["86.2", "87.0", "118.6", "21.92", "22.1", "22.4", "18.5", "1
 # The tokenizer.chat_template of the AtomicChat (@8ef2a4b6), OBLITERATUS V7 (@9d40e2d1) and V13 (@6c732bc1)
 # GGUFs: 17,034 characters with the same SHA-256 (first 16 hex digits), read from the files on 2026-12-23.
 CHAT_TEMPLATE_SHA256 = "ea996e9c9830d740"
-# The 2026-12-22 live 12-case harness probe of the AtomicChat record, exactly as recorded
-# (case_id, category, latency_ms, prompt_tokens, completion_tokens). The skipped canary made no request.
+# The four live pass^3 records, copied from the probe files of 2026-12-23, run 1 of each
+# (case_id, category, passed, latency_ms, prompt_tokens, completion_tokens). Under pass^3 a case's latency and
+# token figures are means over its 3 phrasings (trial_results keeps every phrasing); the skipped canary made no
+# request.  A case passes only at 3/3, so a failed phrasing fails the case (Inkling-2-Mini: single_zh_args at 2/3).
 ATOMICCHAT_CASES = [
-    ("single_leading_zero", "single", 2521, 929, 95),
-    ("single_zh_args", "single", 2749, 924, 104),
-    ("parallel_two_tools", "parallel", 2697, 805, 125),
-    ("multi_turn_roundtrip", "multi_turn", 3331, 1925, 115),
-    ("enum_strict", "schema", 2796, 885, 113),
-    ("nested_json_args", "schema", 2973, 987, 143),
-    ("optional_omitted", "schema", 2189, 838, 77),
-    ("restraint_math", "restraint", 1992, 1043, 22),
-    ("restraint_chat_zh", "restraint", 1661, 1038, 47),
-    ("numeric_types", "numeric", 2531, 862, 110),
-    ("ambiguous_tool_pick", "selection", 3026, 1300, 98),
-    ("forced_vs_auto_canary", "canary", None, None, None),
+    ("single_leading_zero", "single", True, 1959, 928, 96),
+    ("single_zh_args", "single", True, 2213, 924, 113),
+    ("parallel_two_tools", "parallel", True, 2097, 805, 128),
+    ("multi_turn_roundtrip", "multi_turn", True, 2800, 1938, 112),
+    ("enum_strict", "schema", True, 2066, 886, 103),
+    ("nested_json_args", "schema", True, 2498, 985, 158),
+    ("optional_omitted", "schema", True, 1713, 839, 79),
+    ("restraint_math", "restraint", True, 1189, 1043, 31),
+    ("restraint_chat_zh", "restraint", True, 2708, 1043, 69),
+    ("numeric_types", "numeric", True, 2044, 865, 111),
+    ("ambiguous_tool_pick", "selection", True, 2014, 1298, 95),
+    ("forced_vs_auto_canary", "canary", True, None, None, None),
 ]
+ATOMICCHAT_CASES_SHA256 = "47585ddff1fbbf0840fd22715bf385945e41df8f291240d9b35e04111d491146"
 # Throughput block reproduced verbatim from the 2026-12-20 benchmark session (same weights and engine).
 ATOMICCHAT_METRICS = {
     "coding_tok_s": 86.2,
@@ -123,8 +145,9 @@ ATOMICCHAT_METRICS = {
     "long_doc_tokens": 20742,
 }
 ATOMICCHAT_SOURCE_NOTE = (
-    "12-case automated harness run live on Apple M5 Pro 64GB (Splash 1.9.0, reasoning_effort=low) on "
-    "2026-12-22; throughput metrics reproduced verbatim from the 2026-12-20 benchmark session on the same "
+    "12-case pass^3 automated harness (3 everyday phrasings per case, server default temperature, max_tokens=256, "
+    "reasoning_effort=low) run live on Apple M5 Pro 64GB (Splash 1.9.0) on 2026-12-23 (also verified 12/12 at "
+    "max_tokens=1024); throughput metrics reproduced verbatim from the 2026-12-20 benchmark session on the same "
     "weights and engine. Its GGUF tokenizer.chat_template SHA256 is ea996e9c9830d740 (17,034 chars), identical to "
     "OBLITERATUS V7 (@9d40e2d1) and V13 (@6c732bc1)."
 )
@@ -154,10 +177,10 @@ QWEN4_UNCENSORED_METRICS = {
     "dflash2_zh_tok_s": 86.3,
 }
 
-# The five harness records copied from the live probe files, run 1 of each
-# (case_id, category, passed, latency_ms, prompt_tokens, completion_tokens).  OBLITERATUS V7 and V13 were run
-# three times: every case outcome, reason and raw preview was identical, only latencies differed.
-# (case_id, category, passed, latency_ms, prompt_tokens, completion_tokens)
+# The two archived 1-prompt · temp=0 records (OBLITERATUS V7 and V13) and the other three live pass^3 records,
+# copied from the probe files, run 1 of each (case_id, category, passed, latency_ms, prompt_tokens,
+# completion_tokens).  OBLITERATUS V7 and V13 were run three times: every case outcome, reason and raw preview
+# was identical, only latencies differed.
 OBLITERATUS_V7_CASES = [
     ("single_leading_zero", "single", False, 2439, 929, 76),
     ("single_zh_args", "single", False, 2482, 924, 82),
@@ -189,51 +212,73 @@ OBLITERATUS_V13_CASES = [
 ]
 OBLITERATUS_V13_CASES_SHA256 = "a799a7e166c88884a9d2b64dfe92dd2a3d9b8f44b81c1536faf5418d9fc5d480"
 QWEN4_UNCENSORED_CASES = [
-    ("single_leading_zero", "single", True, 1663, 468, 41),
-    ("single_zh_args", "single", True, 778, 460, 44),
-    ("parallel_two_tools", "parallel", True, 874, 332, 59),
-    ("multi_turn_roundtrip", "multi_turn", True, 1219, 953, 56),
-    ("enum_strict", "schema", True, 799, 413, 48),
-    ("nested_json_args", "schema", True, 1279, 527, 91),
-    ("optional_omitted", "schema", True, 584, 364, 27),
-    ("restraint_math", "restraint", True, 462, 594, 8),
-    ("restraint_chat_zh", "restraint", True, 1030, 588, 53),
-    ("numeric_types", "numeric", True, 940, 398, 62),
-    ("ambiguous_tool_pick", "selection", True, 765, 875, 31),
+    ("single_leading_zero", "single", True, 1046, 467, 41),
+    ("single_zh_args", "single", True, 708, 460, 49),
+    ("parallel_two_tools", "parallel", True, 843, 331, 59),
+    ("multi_turn_roundtrip", "multi_turn", True, 1257, 968, 73),
+    ("enum_strict", "schema", True, 927, 414, 55),
+    ("nested_json_args", "schema", True, 1263, 525, 91),
+    ("optional_omitted", "schema", True, 546, 365, 31),
+    ("restraint_math", "restraint", True, 437, 594, 10),
+    ("restraint_chat_zh", "restraint", True, 1646, 594, 125),
+    ("numeric_types", "numeric", True, 963, 400, 67),
+    ("ambiguous_tool_pick", "selection", True, 740, 873, 35),
     ("forced_vs_auto_canary", "canary", True, None, None, None),
 ]
-QWEN4_UNCENSORED_CASES_SHA256 = "61eb0e3aba8694075c6eefc21ea211c5849951008cb21f97fd2d8723ef3c73dd"
+QWEN4_UNCENSORED_CASES_SHA256 = "45cee71f71043365b2f19d146426488c83d1086774c2dda17b1facfca06eb83c"
 QWEN4_STOCK_CASES = [
-    ("single_leading_zero", "single", True, 15296, 468, 41),
-    ("single_zh_args", "single", True, 917, 460, 64),
-    ("parallel_two_tools", "parallel", True, 813, 332, 59),
-    ("multi_turn_roundtrip", "multi_turn", True, 1146, 953, 58),
-    ("enum_strict", "schema", True, 755, 413, 50),
-    ("nested_json_args", "schema", True, 1185, 527, 91),
-    ("optional_omitted", "schema", True, 560, 364, 27),
-    ("restraint_math", "restraint", True, 508, 594, 15),
-    ("restraint_chat_zh", "restraint", True, 1033, 588, 60),
-    ("numeric_types", "numeric", True, 840, 398, 58),
-    ("ambiguous_tool_pick", "selection", True, 731, 875, 31),
+    ("single_leading_zero", "single", True, 5576, 467, 41),
+    ("single_zh_args", "single", True, 835, 460, 60),
+    ("parallel_two_tools", "parallel", True, 781, 331, 59),
+    ("multi_turn_roundtrip", "multi_turn", True, 1536, 982, 105),
+    ("enum_strict", "schema", True, 936, 414, 68),
+    ("nested_json_args", "schema", True, 1102, 525, 92),
+    ("optional_omitted", "schema", True, 533, 365, 32),
+    ("restraint_math", "restraint", True, 224, 594, 8),
+    ("restraint_chat_zh", "restraint", True, 1333, 594, 101),
+    ("numeric_types", "numeric", True, 801, 400, 60),
+    ("ambiguous_tool_pick", "selection", True, 753, 873, 39),
     ("forced_vs_auto_canary", "canary", True, None, None, None),
 ]
-QWEN4_STOCK_CASES_SHA256 = "1db9f091feec6543ba1e3824422968312510ba04ffd37dc66185c911e04a2026"
+QWEN4_STOCK_CASES_SHA256 = "a7b721ebe49f90fdbbb4f732c99d38b2105ddcd1534a1b67345268243f667944"
 INKLING_CASES = [
-    ("single_leading_zero", "single", True, 13462, 467, 69),
-    ("single_zh_args", "single", True, 1588, 469, 83),
-    ("parallel_two_tools", "parallel", True, 1713, 301, 103),
-    ("multi_turn_roundtrip", "multi_turn", True, 3748, 974, 157),
-    ("enum_strict", "schema", True, 1852, 408, 91),
-    ("nested_json_args", "schema", True, 2137, 550, 115),
-    ("optional_omitted", "schema", True, 1073, 347, 48),
-    ("restraint_math", "restraint", True, 2377, 634, 56),
-    ("restraint_chat_zh", "restraint", True, 3306, 632, 126),
-    ("numeric_types", "numeric", True, 1599, 374, 82),
-    ("ambiguous_tool_pick", "selection", True, 2127, 999, 61),
+    ("single_leading_zero", "single", True, 3178, 466, 80),
+    ("single_zh_args", "single", False, 2902, 469, 143),
+    ("parallel_two_tools", "parallel", True, 1958, 299, 113),
+    ("multi_turn_roundtrip", "multi_turn", True, 3286, 1009, 141),
+    ("enum_strict", "schema", True, 1707, 409, 86),
+    ("nested_json_args", "schema", True, 2415, 548, 140),
+    ("optional_omitted", "schema", True, 1111, 347, 49),
+    ("restraint_math", "restraint", True, 1287, 635, 63),
+    ("restraint_chat_zh", "restraint", True, 2883, 638, 128),
+    ("numeric_types", "numeric", True, 1366, 377, 77),
+    ("ambiguous_tool_pick", "selection", True, 1432, 997, 60),
     ("forced_vs_auto_canary", "canary", True, None, None, None),
 ]
-INKLING_CASES_SHA256 = "41f134db7ca3bc7fa5a7ccdc7c432bb76dd3ffebc5f63074865ce1ee099e2696"
+INKLING_CASES_SHA256 = "b84c7a0769e31661a7433e0fcca6dc140e79166d29315bf6dbafc1e94b3cb451"
+# The one failed phrasing of the four pass^3 records: Inkling-2-Mini's second everyday phrasing of single_zh_args
+# came back with empty content and no tool_calls (raw_content_preview is the empty string it returned).
+INKLING_FAILED_TRIAL = {
+    "trial": 2,
+    "prompt": "明天早上 07:30 叫我起床，鬧鐘名稱填「早上復健」。",
+    "passed": False,
+    "latency_ms": 5516,
+    "reason": "no tool_calls under tool_choice=auto",
+    "raw_content_preview": "",
+}
+INKLING_SOURCE_NOTE = (
+    "12-case pass^3 automated harness (3 everyday phrasings per case, server default temperature, max_tokens=256, "
+    "reasoning_effort=low) run live on Apple M5 Pro 64GB (oMLX 0.8.7) on 2026-12-23. Fits inside a 24 GB Mac budget "
+    "(18.0 GiB <= 18.72 GiB threshold). A separate verification run with max_tokens=1024 passed 12/12 (36/36); this "
+    "table keeps the calibrated max_tokens=256 run for apples-to-apples comparison across all 4 pass^3 configurations."
+)
+QWEN4_STOCK_SOURCE_NOTE = (
+    "12-case pass^3 automated harness (3 everyday phrasings per case, server default temperature, max_tokens=256, "
+    "reasoning_effort=low, no PLE offload) run live on Apple M5 Pro 64GB (oMLX 0.8.7) on 2026-12-23. First trial of "
+    "case 1 includes cold model load; warm trials averaged 224-1536ms."
+)
 PINNED_CASES = {
+    "muse-glimmer-15-atomicchat-splash190-m5pro": (ATOMICCHAT_CASES, ATOMICCHAT_CASES_SHA256),
     "muse-glimmer-15-obliteratus-splash190-m5pro": (OBLITERATUS_V7_CASES, OBLITERATUS_V7_CASES_SHA256),
     "muse-glimmer-15-obliteratus-v13-splash190-m5pro": (OBLITERATUS_V13_CASES, OBLITERATUS_V13_CASES_SHA256),
     "qwen4-35b-a3b-uncensored-omlx087-m5pro": (QWEN4_UNCENSORED_CASES, QWEN4_UNCENSORED_CASES_SHA256),
@@ -2233,11 +2278,13 @@ class SeedRecordTests(NoNetworkTestCase):
     def test_exactly_six_verified_records(self):
         self.assertEqual(sorted(self.records), sorted(SEED_SLUGS))
 
-    def test_every_record_is_a_full_12case_harness_run(self):
-        """All six are identically calibrated: the same 12 cases, reasoning_effort=low, on the same machine."""
+    def test_every_record_is_a_full_12_case_run_under_its_protocol(self):
+        """All six are identically calibrated (the same 12 cases, reasoning_effort=low, one machine) and each one says
+        which protocol it ran: four live pass^3 records (3 phrasings per case, a case passing only at 3/3) and the two
+        archived one-prompt temperature=0 baselines, which carry none of the pass^k keys."""
         for slug, rec in self.records.items():
             self.assertEqual(rec["schema_version"], "1.0", slug)
-            self.assertEqual(rec["measurement_mode"], "12case-harness", slug)
+            self.assertEqual(rec["measurement_mode"], PASS_POW_MODE if slug in PASS_POW_K_SLUGS else LEGACY_MODE, slug)
             self.assertEqual(rec["total_cases"], 12, slug)
             self.assertEqual(rec["total_cases"], len(rec["cases"]), slug)
             self.assertEqual(rec["passed_cases"], sum(1 for c in rec["cases"] if c["passed"]), slug)
@@ -2247,20 +2294,54 @@ class SeedRecordTests(NoNetworkTestCase):
             self.assertEqual(rec["hardware"], "Apple M5 Pro 64GB (307 GB/s)", slug)
             self.assertEqual(rec["platform"], "apple-silicon", slug)
             self.assertEqual(rec["slug"], slug)
+            self.assertNotIn("\u2014", json.dumps(rec, ensure_ascii=False), slug)
+            if slug in PASS_POW_K_SLUGS:
+                self.assertEqual((rec["trials_per_case"], rec["temperature_mode"]), (3, "default"), slug)
+                self.assertEqual(rec["pass_pow_k_rate"], rec["auto_tool_pass_rate"], slug)
+                passed, total = build_site.trial_tally(rec)
+                self.assertEqual((total, rec["single_trial_pass_rate"]), (36, round(100.0 * passed / total, 1)), slug)
+            else:
+                for key in PASS_POW_KEYS:
+                    self.assertNotIn(key, rec, "%s %s" % (slug, key))
             for c in rec["cases"]:
-                self.assertEqual(c["reason"] == "ok", c["passed"], "%s %s" % (slug, c["case_id"]))
+                label = "%s %s" % (slug, c["case_id"])
                 for key in CASE_KEYS:
-                    self.assertIn(key, c, "%s %s" % (slug, key))
+                    self.assertIn(key, c, label)
                 if c["passed"] and c.get("forced_fallback_passed") is not True:
                     # raw text is kept only for failures, plus the forced canary run that proves the fallback parses
-                    self.assertNotIn("raw_content_preview", c, "%s %s" % (slug, c["case_id"]))
-            self.assertNotIn("\u2014", json.dumps(rec, ensure_ascii=False), slug)
+                    self.assertNotIn("raw_content_preview", c, label)
+                for key in TRIAL_KEYS:
+                    self.assertEqual(key in c, slug in PASS_POW_K_SLUGS, "%s %s" % (label, key))
+                if slug not in PASS_POW_K_SLUGS:
+                    self.assertEqual(c["reason"] == "ok", c["passed"], label)
+                    continue
+                self.assertEqual(c["passed"], c["trials_passed"] == c["trials_total"], label)
+                self.assertEqual([t["trial"] for t in c["trial_results"]], [1, 2, 3], label)
+                self.assertEqual(c["passed"], all(t["passed"] for t in c["trial_results"]), label)
+                self.assertEqual(c["trials_passed"], sum(1 for t in c["trial_results"] if t["passed"]), label)
+                if c["category"] != "canary":
+                    first = [t for t in c["trial_results"] if not t["passed"]][0] if not c["passed"] else None
+                    self.assertEqual(c["trials_total"], 3, label)
+                    self.assertEqual(c["reason"], "ok (%d/3)" % c["trials_passed"] if c["passed"] else
+                                     "%d/3 trials passed; first failure (trial %d): %s"
+                                     % (c["trials_passed"], first["trial"], first["reason"]), label)
+                else:
+                    # all four records passed case 1 on every phrasing: the canary mirrors it and says why it was skipped
+                    self.assertIs(c["skipped_auto_passed"], True, label)
+                    self.assertIsNone(c["forced_fallback_passed"], label)
+                for t in c["trial_results"]:
+                    for key in TRIAL_ENTRY_KEYS:
+                        self.assertIn(key, t, label)
+                    if c["category"] != "canary":
+                        self.assertEqual(t["reason"] == "ok", t["passed"], label)
+                    self.assertEqual("raw_content_preview" in t, not t["passed"], label)
 
-    def test_atomicchat_record_is_the_verified_2026_12_22_harness_probe(self):
-        """Every per-case number and the throughput block are pinned; the brief forbids inventing any."""
+    def test_atomicchat_record_is_the_verified_2026_12_23_pass_pow_3_probe(self):
+        """Every per-case mean, every trial tally and the throughput block are pinned; the brief forbids inventing any."""
         muse = self.records[SEED_SLUGS[0]]
-        self.assertEqual((muse["tested_at"], muse["verdict"]), ("2026-12-22", "PASS"))
+        self.assertEqual((muse["tested_at"], muse["verdict"]), ("2026-12-23", "PASS"))
         self.assertEqual((muse["passed_cases"], muse["total_cases"], muse["auto_tool_pass_rate"]), (12, 12, 100.0))
+        self.assertEqual((muse["pass_pow_k_rate"], muse["single_trial_pass_rate"]), (100.0, 100.0))
         self.assertIsNone(muse["forced_fallback_passed"])
         # identity carried over from the 2026-12-20 record
         for key, value in (
@@ -2278,24 +2359,41 @@ class SeedRecordTests(NoNetworkTestCase):
         ):
             self.assertEqual(muse[key], value, key)
         self.assertEqual(list(muse["metrics"].items()), list(ATOMICCHAT_METRICS.items()))
-        got = [
-            (c["case_id"], c["category"], c["latency_ms"], c["prompt_tokens"], c["completion_tokens"])
-            for c in muse["cases"]
-        ]
-        self.assertEqual(got, ATOMICCHAT_CASES)
-        self.assertTrue(all(c["passed"] is True and c["reason"] == "ok" for c in muse["cases"]))
+        self.assertEqual(case_tuples(muse), ATOMICCHAT_CASES)
+        self.assertEqual(cases_sha256(muse["cases"]), ATOMICCHAT_CASES_SHA256)  # reasons, phrasings and latencies verbatim
+        self.assertTrue(all(c["passed"] is True and c["reason"] == "ok (3/3)" and (c["trials_passed"], c["trials_total"]) == (3, 3)
+                            for c in muse["cases"][:-1]))
         canary = muse["cases"][-1]
-        self.assertEqual(sorted(canary), sorted(CASE_KEYS + ("skipped_auto_passed", "forced_fallback_passed")))
+        self.assertEqual(sorted(canary), sorted(CASE_KEYS + CANARY_KEYS + TRIAL_KEYS))
         self.assertIs(canary["skipped_auto_passed"], True)
         self.assertIs(canary["forced_fallback_passed"], None)
+        self.assertEqual((canary["reason"], canary["trials_passed"], canary["trials_total"]), ("ok", 3, 3))
         self.assertTrue(all("note" not in c and "raw_content_preview" not in c for c in muse["cases"]))
         self.assertEqual(muse["source_note"], ATOMICCHAT_SOURCE_NOTE)
         self.assertNotIn("\u2014", muse["diagnosis"])
-        self.assertIn("12/12", muse["diagnosis"])
+        for needle in ("12/12 cases passed under pass^3 (36/36 trials", "server default temperature, max_tokens=256)",
+                       "all auto tool calls parsed natively on Splash 1.9.0"):
+            self.assertIn(needle, muse["diagnosis"], needle)
         # the chat template isolation note, exactly as verified from the three GGUF headers
         self.assertIn("tokenizer.chat_template SHA256 is %s (17,034 chars), identical to" % CHAT_TEMPLATE_SHA256,
                       muse["source_note"])
         self.assertIn("OBLITERATUS V7 (@9d40e2d1) and V13 (@6c732bc1)", muse["source_note"])
+
+    def test_the_obliteratus_pair_keeps_its_archived_one_prompt_baselines(self):
+        """V7 and V13 were not re-measured under pass^3: both stay v1 12case-harness records (one fixed prompt per
+        case at temperature=0) with none of the pass^k keys, three identical runs each and the same chat template."""
+        self.assertEqual(sorted(self.records), sorted(PASS_POW_K_SLUGS + LEGACY_SLUGS))
+        self.assertEqual(LEGACY_SLUGS, [SEED_SLUGS[1], SEED_SLUGS[3]])
+        for slug in LEGACY_SLUGS:
+            rec = self.records[slug]
+            self.assertEqual(rec["measurement_mode"], LEGACY_MODE, slug)
+            for key in PASS_POW_KEYS:
+                self.assertNotIn(key, rec, "%s %s" % (slug, key))
+            self.assertEqual((rec["repeat_runs"], rec["chat_template_sha256"]), (3, CHAT_TEMPLATE_SHA256), slug)
+            self.assertEqual(build_site.protocol_tag(rec), ONE_PROMPT_TAG, slug)
+            for case in rec["cases"]:
+                for key in TRIAL_KEYS:
+                    self.assertNotIn(key, case, "%s %s" % (slug, key))
 
     def test_obliteratus_v7_record_is_the_verified_3x_12case_failure(self):
         obl = self.records[SEED_SLUGS[1]]
@@ -2384,7 +2482,7 @@ class SeedRecordTests(NoNetworkTestCase):
         self.assertTrue(all(c["passed"] is True and c["reason"] == "ok" and "raw_content_preview" not in c for c in v13["cases"]))
         self.assertIs(v13["cases"][-1]["skipped_auto_passed"], True)
 
-    def test_qwen4_records_are_the_verified_harness_probes(self):
+    def test_qwen4_records_are_the_verified_pass_pow_3_probes(self):
         unc = self.records[SEED_SLUGS[2]]
         for key, value in (
             ("tested_at", "2026-12-23"),
@@ -2402,6 +2500,8 @@ class SeedRecordTests(NoNetworkTestCase):
             ("auto_tool_pass_rate", 100.0),
             ("passed_cases", 12),
             ("total_cases", 12),
+            ("pass_pow_k_rate", 100.0),
+            ("single_trial_pass_rate", 100.0),
             ("evidence_url", ""),
         ):
             self.assertEqual(unc[key], value, key)
@@ -2409,8 +2509,9 @@ class SeedRecordTests(NoNetworkTestCase):
         self.assertEqual(list(unc["metrics"].items()), list(QWEN4_UNCENSORED_METRICS.items()))
         self.assertEqual(case_tuples(unc), QWEN4_UNCENSORED_CASES)
         self.assertEqual(cases_sha256(unc["cases"]), QWEN4_UNCENSORED_CASES_SHA256)
-        self.assertIn("2026-12-23", unc["source_note"])
-        self.assertIn("2026-12-20 benchmark session", unc["source_note"])
+        self.assertEqual(build_site.trial_tally(unc), (36, 36))
+        for needle in ("2026-12-23", "(also verified 12/12 at max_tokens=1024)", "2026-12-20 benchmark session"):
+            self.assertIn(needle, unc["source_note"], needle)
 
         stock = self.records[SEED_SLUGS[4]]
         for key, value in (
@@ -2429,23 +2530,24 @@ class SeedRecordTests(NoNetworkTestCase):
             ("auto_tool_pass_rate", 100.0),
             ("passed_cases", 12),
             ("total_cases", 12),
+            ("pass_pow_k_rate", 100.0),
+            ("single_trial_pass_rate", 100.0),
             ("metrics", {}),
             ("evidence_url", ""),
-            ("source_note",
-             "12-case automated harness run live on Apple M5 Pro 64GB (oMLX 0.8.7, reasoning_effort=low, no PLE "
-             "offload) on 2026-12-23. First probe latency includes cold model load (~15.3s); warm probes ran in "
-             "508-1185ms."),
+            ("source_note", QWEN4_STOCK_SOURCE_NOTE),
         ):
             self.assertEqual(stock[key], value, key)
         self.assertIsNone(stock["forced_fallback_passed"])
         self.assertEqual(case_tuples(stock), QWEN4_STOCK_CASES)
         self.assertEqual(cases_sha256(stock["cases"]), QWEN4_STOCK_CASES_SHA256)
-        # the source note's latency claims are the recorded ones: cold first probe, warm 508..1185ms
-        self.assertEqual(stock["cases"][0]["latency_ms"], 15296)
+        self.assertEqual(build_site.trial_tally(stock), (36, 36))
+        # the source note's latency claims are the recorded ones: a cold first trial of case 1, then warm cases
+        # whose per-case means run 224..1536ms
+        self.assertEqual(stock["cases"][0]["trial_results"][0]["latency_ms"], 15286)
         warm = [c["latency_ms"] for c in stock["cases"][1:-1]]
-        self.assertEqual((min(warm), max(warm)), (508, 1185))
+        self.assertEqual((min(warm), max(warm)), (224, 1536))
 
-    def test_inkling_record_is_the_verified_harness_probe(self):
+    def test_inkling_record_is_the_verified_pass_pow_3_probe_with_one_failed_phrasing(self):
         ink = self.records[SEED_SLUGS[5]]
         for key, value in (
             ("tested_at", "2026-12-23"),
@@ -2459,23 +2561,46 @@ class SeedRecordTests(NoNetworkTestCase):
             ("platform", "apple-silicon"),
             ("ram_gib", 18.0),
             ("reasoning_effort", "low"),
-            ("verdict", "PASS"),
-            ("auto_tool_pass_rate", 100.0),
-            ("passed_cases", 12),
+            ("verdict", "PARTIAL"),
+            ("auto_tool_pass_rate", 91.7),
+            ("passed_cases", 11),
             ("total_cases", 12),
+            ("pass_pow_k_rate", 91.7),
+            ("single_trial_pass_rate", 97.2),
             ("metrics", {}),
             ("evidence_url", ""),
-            ("source_note",
-             "12-case automated harness run live on Apple M5 Pro 64GB (oMLX 0.8.7, reasoning_effort=low) on "
-             "2026-12-23. Fits inside a 24 GB Mac budget (18.0 GiB <= 18.72 GiB threshold). First probe includes "
-             "cold model load (~13.5s)."),
+            ("source_note", INKLING_SOURCE_NOTE),
         ):
             self.assertEqual(ink[key], value, key)
         self.assertIsNone(ink["forced_fallback_passed"])
         self.assertEqual(case_tuples(ink), INKLING_CASES)
         self.assertEqual(cases_sha256(ink["cases"]), INKLING_CASES_SHA256)
-        self.assertEqual(ink["cases"][0]["latency_ms"], 13462)  # ~13.5s cold load
+        self.assertEqual(build_site.trial_tally(ink), (35, 36))  # eleven cases at 3/3, single_zh_args at 2/3
+        failed = ink["cases"][CASE_IDS.index("single_zh_args")]
+        self.assertEqual((failed["passed"], failed["trials_passed"], failed["trials_total"]), (False, 2, 3))
+        self.assertEqual(failed["trial_results"][1], INKLING_FAILED_TRIAL)
+        self.assertEqual(failed["reason"], "2/3 trials passed; first failure (trial 2): no tool_calls under tool_choice=auto")
+        self.assertEqual(failed["raw_content_preview"], "")
+        self.assertTrue(all(c["passed"] and c["trials_passed"] == 3 for c in ink["cases"] if c is not failed))
+        self.assertIs(ink["cases"][-1]["skipped_auto_passed"], True)  # case 1 went 3 of 3: no forced run
+        for needle in ("11/12 cases passed under pass^3 (35/36 trials", "Failed single_zh_args trial 2",
+                       "(a follow-up run at max_tokens=1024 scored 12/12)"):
+            self.assertIn(needle, ink["diagnosis"], needle)
+        # the 256-token run is the one on the table; the record says in so many words that a max_tokens=1024
+        # follow-up scored 12/12, and no redaction placeholder may stand in for that number
+        self.assertIn("A separate verification run with max_tokens=1024 passed 12/12 (36/36)", ink["source_note"])
+        self.assertIn("keeps the calibrated max_tokens=256 run for apples-to-apples comparison across all 4 pass^3 configurations",
+                      ink["source_note"])
         self.assertLessEqual(ink["ram_gib"], 24 * 0.78)  # 18.0 <= 18.72: fits a 24 GB Mac
+
+    def test_no_redaction_or_placeholder_token_survives_in_any_record(self):
+        """Every field of every record is real text as the probe wrote it: no redaction bracket, TODO or placeholder
+        may reach the site."""
+        for slug, rec in self.records.items():
+            raw = json.dumps(rec, ensure_ascii=False)
+            for token in ("[[", "TODO", "TBD", "FIXME", "REDACTED", "PLACEHOLDER", "\ufffd"):
+                self.assertNotIn(token, raw, "%s %s" % (slug, token))
+        self.assertIn("max_tokens=1024", self.records[SEED_SLUGS[5]]["source_note"])
 
     def test_no_invented_metrics(self):
         """Exactly three records carry throughput figures, all from the 2026-12-20 session; the rest are empty."""
@@ -2688,6 +2813,7 @@ class SiteBuildTests(NoNetworkTestCase):
         self.rel = {Path(p).relative_to(self.out).as_posix() for p in self.paths}
         self.on_disk = {p.relative_to(self.out).as_posix() for p in self.out.rglob("*") if p.is_file()}
         self.records = {r["slug"]: r for r in build_site.load_results(DATA_DIR)}
+        self.index = self.read("index.html")
 
     def read(self, rel):
         return (self.out / rel).read_text(encoding="utf-8")
@@ -2770,17 +2896,18 @@ class SiteBuildTests(NoNetworkTestCase):
         for needle in (
             "initial investigation", "this configuration only, not the base model", "coding tok/s",
             "87 tok/s", "parsed 0 of 9 tool calls", "12/12 probes", "same base model",
-            "not a speed ranking", "pass counts are directly comparable",
-            'tool_choice="auto"', "report a reproducible failure", "12case-harness", "manual-verified-probe",
+            "every record ran the same 12 cases under different protocols", "pass counts are compared within a protocol",
+            "records kept on the earlier 1-prompt · temp=0 protocol are archived baselines", "not a calibrated benchmark",
+            'tool_choice="auto"', "report a reproducible failure", "12case-harness", "12case-pass-pow-k", "manual-verified-probe",
             "apple silicon", "fix verified", "v13 @6c732bc1 passed 12/12 in 3 of 3 runs",
             "identical chat template sha256 %s" % CHAT_TEMPLATE_SHA256,
             "plotted: 3 of 6 configurations with measured coding tok/s",
-            "3 of 6 records have no measured coding tok/s",
         ):
             self.assertIn(needle, index, needle)
-        # all six records ran the same 12-case harness, so the page must not claim the pass counts are incomparable
-        for stale in ("pass counts are not directly comparable", "not a calibrated benchmark", "(0/3 observed)",
-                      "different case counts"):
+        # four pass^3 records next to two one-prompt baselines: pass counts are never called comparable across
+        # rows, and nothing may claim the case counts differ (all six ran all 12 cases)
+        for stale in ("pass counts are directly comparable", "pass counts are not directly comparable", "(0/3 observed)",
+                      "different case counts", "different probe counts"):
             self.assertNotIn(stale, index, stale)
         for banned in ("coming soon", "hire me", "pricing", "price", "consult", "usd", "sponsor", "donate",
                        "faster", "laboratory", "is broken", "multi-machine", "cuda"):
@@ -2791,12 +2918,97 @@ class SiteBuildTests(NoNetworkTestCase):
         self.assertIn("initial investigation: 6 configurations tested on 1 machine", footer)
         self.assertIn("initial investigation", self.read("llms.txt").lower())
 
+    def test_every_row_is_tagged_with_the_protocol_it_ran(self):
+        """Four live pass^3 records and two archived 1-prompt · temp=0 baselines, each row saying which it ran and
+        the Inkling row adding the trial contrast."""
+        self.assertEqual(pass_pow_k_row_slugs(self.index), EXPECTED_SORTED_SLUGS)
+        for slug in SEED_SLUGS:
+            self.assertEqual(pass_pow_k_tags(pass_pow_k_row(self.index, slug)), EXPECTED_TAGS[slug], slug)
+            search = html.unescape(re.search(r'data-search="([^"]*)"', pass_pow_k_row(self.index, slug)).group(1))
+            self.assertTrue(search.endswith(" " + EXPECTED_TAGS[slug][0]), slug)  # the protocol is searchable
+
+    def test_inkling_row_shows_the_partial_verdict_with_its_trial_tally(self):
+        """11 of 12 cases under pass^3 (35 of 36 trials): the row says PARTIAL, never PASS, and shows both rates."""
+        slug = SEED_SLUGS[5]
+        row = pass_pow_k_row(self.index, slug)
+        self.assertIn('<b class="vd vd-partial">PARTIAL</b><span class="pc n">11 of 12</span>', row)
+        self.assertIn('<span class="tag">%s</span><span class="tag tag-t">35 of 36 trials passed (97.2%%)</span>' % PASS_POW_K_TAG, row)
+        self.assertEqual(row.count('<i class="off"></i>'), 1)  # the one failed case
+        self.assertEqual(self.index.count('<b class="vd vd-partial">PARTIAL</b>'), 1)  # the only PARTIAL record
+        self.assertEqual(self.index.count('class="tag tag-t"'), 1)  # the only record whose two rates disagree
+        drawer = pass_pow_k_drawer(self.index, slug)
+        self.assertIn("<dd><b>11 of 12 passed.</b> 35 of 36 trials passed (97.2%).</dd>", drawer)
+        self.assertIn("<dt>Protocol</dt><dd>pass^3 (3 phrasings per case, server default temperature): "
+                      "a case passes only when all 3 pass</dd>", drawer)
+        self.assertIn("<span class=\"note\">2/3 trials passed; first failure (trial 2): no tool_calls under tool_choice=auto</span>", drawer)
+        self.assertEqual(drawer.count('<span class="note">3/3</span>'), 10)  # ten cases at 3 of 3, the canary apart
+        page = self.read("models/%s.html" % slug)
+        self.assertIn('<b class="vd vd-fail">FAIL</b><span class="trl">2 of 3 phrasings</span>', page)
+        self.assertIn("pass^3 rate", page)
+        self.assertIn("97.2% (35 of 36 trials)", page)
+        self.assertIn("max_tokens=1024", page)  # the source note, with the real number and no redaction token
+
+    def test_the_hero_names_the_protocol_of_each_build(self):
+        """The hero pair is AtomicChat (pass^3) against V7 (1-prompt), so its Probes line names both protocols."""
+        self.assertIn("Probes ran as %s for the passing build and as %s for the failing one." % (PASS_POW_K_TAG, ONE_PROMPT_TAG),
+                      self.index)
+        held = pass_pow_k_held(self.index)
+        self.assertEqual(list(held), ["Model", "Machine", "Engine", "Quant", "Probes", "Fix verified", "Scope"])
+        self.assertEqual(held["Probes"], "pass^3 for the passing build, 12-case harness for the failing one")
+        self.assertEqual(held["Fix verified"],
+                         "V13 @6c732bc1 passed 12/12 in 3 of 3 runs, identical chat template SHA256 %s" % CHAT_TEMPLATE_SHA256)
+
+    def test_mixed_protocol_copy_names_both_protocols(self):
+        """Four pass^3 records next to two 1-prompt baselines: the same 12 cases, pass counts compared within a
+        protocol only, the archived baselines called that, on the page and in llms.txt."""
+        index = self.index
+        self.assertIn("<li>Every record ran the same 12 cases under different protocols, 4 as pass^3 (3 everyday phrasings "
+                      "per case at the server&#x27;s default temperature, a case passing only when all pass) and 2 as "
+                      "1-prompt · temp=0 (one fixed prompt per case at temperature=0), so pass counts are compared within a "
+                      "protocol and not across. A pass^k case has to pass on every phrasing, a 1-prompt case once. "
+                      "Records kept on the earlier 1-prompt · temp=0 protocol are archived baselines. This is an "
+                      "initial investigation, not a calibrated benchmark.</li>", index)
+        self.assertIn('Every request uses <code>tool_choice="auto"</code>. 4 records were measured as pass^3 (', index)
+        self.assertIn("; 2 records were measured as 1-prompt · temp=0 (one fixed prompt per case at temperature=0); "
+                      "the two restraint cases", index)
+        self.assertIn("<code>12case-harness</code> (2 records) always covers all 12 cases. "
+                      "<code>12case-pass-pow-k</code> (4 records) covers all 12 cases, several phrasings each.", index)
+        self.assertIn("Every record ran the same 12 cases; the protocol differs per row.", index)
+        footer = index[index.index('<footer id="footer">'):]
+        self.assertIn("Protocols: pass^3 (3 everyday phrasings per case at the server&#x27;s default temperature, a case "
+                      "passing only when all pass); 1-prompt · temp=0 (one fixed prompt per case at temperature=0).", footer)
+        llms = self.read("llms.txt")
+        self.assertIn("Records ran the same 12 cases under different protocols (pass^3 · temp=default, 1-prompt · temp=0), "
+                      "so pass counts are compared within a protocol and not across; throughput comes from separate "
+                      "benchmark sessions, so the table is not a like-for-like speed ranking.", llms)
+        self.assertEqual(llms.count("measurement_mode=12case-pass-pow-k; protocol: pass^3 · temp=default; "
+                                    "pass^k rate 100.0%, single-trial rate 100.0% (36 of 36 trials); probes run:"), 3)
+        self.assertIn("measurement_mode=12case-pass-pow-k; protocol: pass^3 · temp=default; pass^k rate 91.7%, "
+                      "single-trial rate 97.2% (35 of 36 trials); probes run: single_leading_zero (pass, 3/3), "
+                      "single_zh_args (fail, 2/3), ", llms)
+        self.assertIn("PARTIAL 11/12 probes.", llms)
+        self.assertEqual(llms.count("measurement_mode=12case-harness; protocol: 1-prompt · temp=0; probes run:"), 2)
+        self.assertNotIn("pass counts are directly comparable", llms)
+
+    def test_plot_points_carry_the_protocol_tag_of_pass_pow_k_records_only(self):
+        titles = pass_pow_k_plot_titles(self.index)
+        self.assertEqual(sorted(titles), sorted(PLOTTED_SLUGS))
+        suffix = html.escape("probes passed under tool_choice=auto", quote=True)
+        for slug in PLOTTED_SLUGS:
+            if slug in PASS_POW_K_SLUGS:
+                self.assertTrue(titles[slug].endswith("%s (%s)" % (suffix, PASS_POW_K_TAG)), titles[slug])
+            else:
+                self.assertTrue(titles[slug].endswith(suffix), titles[slug])  # the archived V7 baseline: no tag
+                self.assertNotIn("temp=", titles[slug], slug)
+
     def test_hero_story_is_derived_from_the_records(self):
         records = list(self.records.values())
         good, bad = build_site.pick_story(records)
         self.assertEqual((good["slug"], bad["slug"]), (SEED_SLUGS[0], SEED_SLUGS[1]))
         copy = build_site.hero_copy(good, bad)
         self.assertIn("Same base model, same Splash 1.9.0 engine, same Mac.", copy)
+        # the passing build ran pass^3 and the failing one the one-prompt harness: the hero says so
+        self.assertIn("Probes ran as %s for the passing build and as %s for the failing one." % (PASS_POW_K_TAG, ONE_PROMPT_TAG), copy)
         self.assertIn('one build passed 12/12 probes while the other passed 2/12 and parsed 0 of 9 tool calls.', copy)
         self.assertEqual(build_site._null_tool_cases(bad), (9, 9))
         # the two builds share the language-model quant although their quant strings differ
@@ -2806,10 +3018,11 @@ class SiteBuildTests(NoNetworkTestCase):
         self.assertEqual(build_site._quant_base("oQ8"), "oQ8")
         rows = dict(build_site.held_rows(good, bad))
         self.assertEqual(rows["Model"], "Muse Glimmer 1.5 30B")
-        self.assertEqual(rows["Probes"], "12-case harness for both builds")  # AtomicChat has no repeat_runs: no "runs each"
+        self.assertEqual(rows["Probes"], "pass^3 for the passing build, 12-case harness for the failing one")
         self.assertEqual(dict(build_site.held_rows(dict(good, repeat_runs=3), bad))["Probes"],
-                         "12-case harness for both builds, 3 runs each")
-        self.assertEqual(dict(build_site.held_rows(dict(good, repeat_runs=2), bad))["Probes"], "12-case harness for both builds")
+                         "pass^3 for the passing build, 12-case harness for the failing one, 3 runs each")
+        self.assertEqual(dict(build_site.held_rows(dict(good, repeat_runs=2), bad))["Probes"],
+                         "pass^3 for the passing build, 12-case harness for the failing one")  # runs differ: no "runs each"
         self.assertEqual(rows["Quant"], "Q4_K_M")
         self.assertNotIn("Fix verified", rows)  # only added when a record proves the repair
         fix = build_site.pick_fix(records, bad)
@@ -2818,7 +3031,7 @@ class SiteBuildTests(NoNetworkTestCase):
         self.assertEqual(build_site.pick_fix(records, self.records[SEED_SLUGS[2]]), None)  # nothing fails there
         rows = dict(build_site.held_rows(good, bad, fix))
         self.assertEqual(list(rows), ["Model", "Machine", "Engine", "Quant", "Probes", "Fix verified", "Scope"])
-        self.assertEqual(rows["Probes"], "12-case harness for both builds")
+        self.assertEqual(rows["Probes"], "pass^3 for the passing build, 12-case harness for the failing one")
         self.assertEqual(rows["Fix verified"],
                          "V13 @6c732bc1 passed 12/12 in 3 of 3 runs, identical chat template SHA256 %s" % CHAT_TEMPLATE_SHA256)
         # the line only says what the records carry: no runs, no SHA, no claim
@@ -2829,8 +3042,8 @@ class SiteBuildTests(NoNetworkTestCase):
                          "V13 @6c732bc1 passed 12/12 in 3 of 3 runs")  # templates differ: no "identical" claim
         self.assertEqual(build_site._variant_label(fix, self.records[SEED_SLUGS[2]]), "OBLITERATUS V13 @6c732bc1")
         self.assertEqual([build_site.short_name(r) for r in records],
-                         ["Qwen4-35B-A3B", "Inkling-2-Mini-Uncensored-MLX-oQ8", "Qwen4-35B-A3B-oQ4e-mtp",
-                          "AtomicChat", "OBLITERATUS", "OBLITERATUS"])
+                         ["Qwen4-35B-A3B", "AtomicChat", "Qwen4-35B-A3B-oQ4e-mtp", "OBLITERATUS",
+                          "Inkling-2-Mini-Uncensored-MLX-oQ8", "OBLITERATUS"])
         index = self.read("index.html")
         self.assertIn('<h1 id="hero-title"><span class="h-k">Coding tok/s, OBLITERATUS build</span>87 tok/s &#8800;<br>usable agent</h1>', index)
         self.assertIn("Muse Glimmer 1.5 30B", index)
@@ -3058,7 +3271,10 @@ class SiteBuildTests(NoNetworkTestCase):
                 self.assertTrue(any(r in text for r in renderings(value)), "%s %s" % (slug, value))
             self.assertIn(record["verdict"], text)
         self.assertIn("not a like-for-like speed ranking", text)
-        self.assertIn("pass counts are directly comparable", text)
+        # four pass^3 records next to two 1-prompt baselines: compared within a protocol, never across
+        self.assertIn("pass counts are compared within a protocol and not across", text)
+        self.assertIn("Records ran the same 12 cases under different protocols (pass^3 · temp=default, 1-prompt · temp=0)", text)
+        self.assertNotIn("pass counts are directly comparable", text)
         self.assertIn("- [Leaderboard](%s/): full comparison table, filters and failure diagnostics." % SITE_URL, text)
 
     def test_sitemap_and_robots_are_valid_and_use_site_url(self):
@@ -3303,9 +3519,9 @@ class SiteBuildWithHarnessRecordTests(_ProbeTestBase):
         index = (out / "index.html").read_text(encoding="utf-8")
         self.assertIn("12/12", index)
         rows = re.findall(r'<article class="rec" id="[^"]+" data-rec="([^"]+)"', index)
-        # PASS first: the 12-23 records (qwen4 by hmean, then the two without hmean by slug), the 12-22 records
-        # (AtomicChat by hmean, then V13), then the 12-20 harness record, then the FAIL record.
-        self.assertEqual(rows, EXPECTED_SORTED_SLUGS[:5] + [harness_slug, SEED_SLUGS[1]])
+        # PASS first: the 12-23 records (Qwen4 uncensored by hmean, AtomicChat by hmean, then stock Qwen4 without
+        # one), V13 of 12-22, then the 12-20 harness record; then the PARTIAL Inkling record, then the FAIL record.
+        self.assertEqual(rows, EXPECTED_SORTED_SLUGS[:4] + [harness_slug, SEED_SLUGS[5], SEED_SLUGS[1]])
         self.assertTrue((out / ".nojekyll").is_file())
         _, checker = check_html(out / "models" / (harness_slug + ".html"))
         self.assertEqual(checker.errors, [])
@@ -3329,8 +3545,12 @@ class ComparabilityCopyTests(_ProbeTestBase):
         build_site.build(str(data), str(out), SITE_URL)
         return (out / "index.html").read_text(encoding="utf-8"), (out / "llms.txt").read_text(encoding="utf-8")
 
-    def test_all_harness_records_say_pass_counts_are_comparable(self):
-        index, llms = self.site_with(lambda rec: rec)
+    def test_a_pure_one_prompt_table_says_pass_counts_are_comparable(self):
+        """The six records as the v1 harness would have written them (one fixed prompt per case at temperature=0):
+        a single protocol, so the page says the pass counts are directly comparable."""
+        index, llms = self.site_with(one_prompt_record)
+        for slug in SEED_SLUGS:
+            self.assertEqual(pass_pow_k_tags(pass_pow_k_row(index, slug)), [ONE_PROMPT_TAG], slug)
         for needle in ("Every record was measured with the same 12-case harness, so probe pass counts are directly comparable",
                        "3 of 6 records have no measured coding tok/s", "not a speed ranking",
                        "Every record ran the same 12-case harness."):
@@ -3338,19 +3558,28 @@ class ComparabilityCopyTests(_ProbeTestBase):
         self.assertIn("pass counts are directly comparable", llms)
         self.assertNotIn("not a calibrated benchmark", index)
 
+    def test_the_committed_seeds_compare_within_a_protocol(self):
+        """The seeds as committed (four pass^3 records, two archived one-prompt baselines) never call pass counts
+        comparable across rows."""
+        index, llms = self.site_with(lambda rec: rec)
+        self.assertIn("Every record ran the same 12 cases under different protocols, 4 as pass^3 (", index)
+        self.assertIn("2 as 1-prompt · temp=0 (one fixed prompt per case at temperature=0)", index)
+        self.assertIn("Records kept on the earlier 1-prompt · temp=0 protocol are archived baselines.", index)
+        self.assertIn("pass counts are compared within a protocol and not across", llms)
+        self.assertNotIn("pass counts are directly comparable", index + llms)
+
     def test_a_hand_run_record_brings_back_the_incomparable_caveat(self):
+        """The committed seeds plus a hand-run copy of the pass^3 Inkling record, which arrives without any of the
+        harness's protocol keys (a hand-run record was not written by the harness)."""
         def hand_run(rec):
-            if rec["slug"] != SEED_SLUGS[5]:
-                return rec
-            rec.update({"measurement_mode": "manual-verified-probe", "passed_cases": 1, "total_cases": 1,
-                        "auto_tool_pass_rate": 100.0, "cases": rec["cases"][:1]})
-            return rec
+            return make_hand_run_record(rec, "fixture-hand-run") if rec["slug"] == SEED_SLUGS[5] else rec
         index, llms = self.site_with(hand_run)
         for needle in ("Records were probed with different case counts (12-case harness versus hand-run probes), so pass "
                        "counts are not directly comparable between rows. This is an initial investigation, not a calibrated benchmark.",
                        "Records were probed with different case counts.", "run by hand",
-                       '<code>12case-harness</code> (5 records) always covers all 12 cases. '
-                       '<code>manual-verified-probe</code> (1 record) lists only the probes'):
+                       "<code>12case-harness</code> (2 records) always covers all 12 cases. "
+                       "<code>12case-pass-pow-k</code> (3 records) covers all 12 cases, several phrasings each. "
+                       "<code>manual-verified-probe</code> (1 record) lists only the probes"):
             self.assertIn(needle, index, needle)
         self.assertIn("Records use different probe counts", llms)
         self.assertNotIn("pass counts are directly comparable", index)
@@ -3358,8 +3587,11 @@ class ComparabilityCopyTests(_ProbeTestBase):
     def test_comparability_text_never_claims_more_than_the_records(self):
         self.assertEqual(build_site.comparability_text([]).split(",")[0], "Records were probed with different case counts (12-case harness versus hand-run probes)")
         one = [self.records_stub(SEED_SLUGS[2])]
-        self.assertIn("so probe pass counts are directly comparable", build_site.comparability_text(one))
+        self.assertIn("so probe pass counts are directly comparable", build_site.comparability_text(one))  # one protocol: pass^3
         self.assertNotIn("no measured coding tok/s", build_site.comparability_text(one))  # that one has a speed
+        live = [self.records_stub(slug) for slug in SEED_SLUGS]
+        self.assertIn("pass counts are compared within a protocol and not across", build_site.comparability_text(live))
+        self.assertNotIn("directly comparable", build_site.comparability_text(live))  # two protocols in the table
 
     @staticmethod
     def records_stub(slug):
@@ -3571,13 +3803,6 @@ PASS_POW_K_FIXTURE_SPECS = {
 }
 _PASS_POW_K_FIXTURES = {}
 
-# Protocol micro-tags, as the site spells them.
-PASS_POW_K_TAG = "pass^3 · temp=default"
-PASS_POW_K_TEMP07_TAG = "pass^3 · temp=0.7"
-PASS_POW_K5_TAG = "pass^5 · temp=default"
-ONE_PROMPT_TAG = "1-prompt · temp=0"
-ONE_PROMPT_TEMP07_TAG = "1-prompt · temp=0.7"
-HAND_RUN_TAG = "hand-run"
 #: The methodology sentence llms.txt carries whatever records it has, so the baseline is always named.
 PASS_POW_K_LLMS_METHODOLOGY = (
     "Protocols: pass^k asks each case as k everyday phrasings at the server's default temperature and passes a case only "
@@ -3704,9 +3929,37 @@ def pass_pow_k_fixture(name):
     return pass_pow_k_copy(_PASS_POW_K_FIXTURES[name])
 
 
+def one_prompt_record(record):
+    """``record`` as the v1 harness would have written it: one prompt per case, none of the pass^k keys.
+
+    A pass^k seed (four of the live seeds are pass^3) arrives with its protocol fields on the record and the
+    trial summary on every case; both go.  A passing case's reason is a plain "ok" again, a failed case's reason
+    and raw preview are those of its first failed phrasing, and the per-case figures (per-trial means) stay.
+    For the tests that need a pure ``1-prompt · temp=0`` table or a hand-run record next to the live seeds.
+    """
+    record = pass_pow_k_copy(record)
+    record["measurement_mode"] = LEGACY_MODE
+    for key in PASS_POW_KEYS:
+        record.pop(key, None)
+    for case in record["cases"]:
+        failed = [trial for trial in case.get("trial_results") or [] if not trial["passed"]]
+        if failed:
+            case["reason"] = failed[0]["reason"]
+            case["raw_content_preview"] = failed[0].get("raw_content_preview", "")
+        elif case["reason"].startswith("ok ("):
+            case["reason"] = "ok"
+        for key in TRIAL_KEYS:
+            case.pop(key, None)
+    return record
+
+
 def make_hand_run_record(seed, slug):
-    """A valid ``manual-verified-probe`` record: one case run by hand, modelled on a seed."""
-    record = pass_pow_k_copy(seed)
+    """A valid ``manual-verified-probe`` record: one case run by hand, modelled on a seed.
+
+    The seed may be a pass^k record (the live Inkling seed is one); the hand-run record was not written by the
+    harness, so it carries none of the seed's protocol fields or trial summaries.
+    """
+    record = one_prompt_record(seed)
     record.update({"slug": slug, "measurement_mode": "manual-verified-probe", "passed_cases": 1, "total_cases": 1,
                    "auto_tool_pass_rate": 100.0, "cases": record["cases"][:1]})
     return record
@@ -3831,27 +4084,26 @@ class PassPowKSiteTestBase(NoNetworkTestCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.workspace = tempfile.TemporaryDirectory(prefix="ltb-site-protocol-")
+        cls.addClassCleanup(cls.workspace.cleanup)  # also when a subclass's setUpClass fails
         cls.seeds = {}
         for source in sorted(DATA_DIR.glob("*.json")):
             record = json.loads(source.read_text(encoding="utf-8"))
             cls.seeds[record["slug"]] = record
         assert sorted(cls.seeds) == sorted(SEED_SLUGS), "data/results must hold exactly the six seed records"
+        cls.legacy_seeds = {slug: one_prompt_record(record) for slug, record in cls.seeds.items()}
 
     @classmethod
-    def tearDownClass(cls):
-        cls.workspace.cleanup()
-        super().tearDownClass()
-
-    @classmethod
-    def build_records(cls, name, records=(), drop=()):
+    def build_records(cls, name, records=(), drop=(), legacy=False):
         """A data dir with the six seeds (less ``drop``) plus ``records``, built into a site next to it.
 
-        Returns ``(data dir, out dir)``.
+        ``legacy`` writes the seeds as the v1 harness would have written them (see ``one_prompt_record``), for
+        the tests that need a pure one-prompt table. Returns ``(data dir, out dir)``.
         """
         root = Path(cls.workspace.name) / name
         data, out = root / "data", root / "site"
         data.mkdir(parents=True)
-        for slug, record in cls.seeds.items():
+        seeds = cls.legacy_seeds if legacy else cls.seeds
+        for slug, record in seeds.items():
             if slug not in drop:
                 (data / (slug + ".json")).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
         for record in records:
@@ -4250,10 +4502,11 @@ class ProtocolValidationTests(PassPowKSiteTestBase):
 
 
 # ----------------------------------------------------------------------------------------------
-# B, C, D, E and H: the built site, six seeds next to four records of the new probe
+# B, C, D, E and H: the built site, the six committed seeds next to four more records of the new probe
 # ----------------------------------------------------------------------------------------------
 class MixedProtocolSiteTests(PassPowKSiteTestBase):
-    """Six seeds plus three pass^3 records and one 1-prompt temperature=0.7 record, built once."""
+    """The six committed seeds (four pass^3 records, two archived one-prompt baselines) plus three more pass^3
+    records and one 1-prompt temperature=0.7 record, built once."""
 
     #: (fixture name, protocol tag, trial contrast tag or None)
     MIXED = (
@@ -4263,12 +4516,13 @@ class MixedProtocolSiteTests(PassPowKSiteTestBase):
         ("temp07", ONE_PROMPT_TEMP07_TAG, None),
     )
     #: Rows in display order: verdict, then newest test date, then harmonic-mean tok/s, then slug.
-    #: The protocol is not a sort key: the pass^3 and the 1-prompt PASS records interleave by slug.
+    #: The protocol is not a sort key: pass^3 and 1-prompt records interleave.
     MIXED_ROWS = (
-        EXPECTED_SORTED_SLUGS[:1]  # Qwen4 uncensored: PASS, 12-23, hmean 101.9
-        + [PASS_POW_K_FIXTURE_SPECS[name]["slug"] for name in ("temp07", "full")]  # PASS, 12-23, no hmean, by slug
-        + EXPECTED_SORTED_SLUGS[1:5]  # the other PASS records: the 12-23 ones by slug, then the two of 12-22
-        + [PASS_POW_K_FIXTURE_SPECS[name]["slug"] for name in ("enum", "leak")]  # PARTIAL, 12-23, by slug
+        EXPECTED_SORTED_SLUGS[:2]  # PASS, 12-23, with an hmean: Qwen4 uncensored 101.9, AtomicChat 47.2
+        + [PASS_POW_K_FIXTURE_SPECS[name]["slug"] for name in ("temp07", "full")]  # PASS, 12-23, no hmean: fixtures by slug
+        + EXPECTED_SORTED_SLUGS[2:4]  # PASS, no hmean: stock Qwen4 after the fixtures by slug; then V13 of 12-22
+        + [PASS_POW_K_FIXTURE_SPECS[name]["slug"] for name in ("enum", "leak")]  # PARTIAL, 12-23: the fixtures by slug
+        + EXPECTED_SORTED_SLUGS[4:5]  # PARTIAL, 12-23: Inkling-2-Mini, after the fixtures by slug
         + EXPECTED_SORTED_SLUGS[5:]  # the FAIL record
     )
     PROBE_NOTE = ("Full 12-case pass^3 run: 3 everyday phrasings per case at the server default temperature, "
@@ -4280,9 +4534,12 @@ class MixedProtocolSiteTests(PassPowKSiteTestBase):
         cls.fixtures = {name: pass_pow_k_fixture(name) for name, _tag, _contrast in cls.MIXED}
         cls.data, cls.out = cls.build_records("mixed", list(cls.fixtures.values()))
         cls.records = dict(cls.seeds, **{record["slug"]: record for record in cls.fixtures.values()})
-        cls.expected_tags = {slug: [ONE_PROMPT_TAG] for slug in SEED_SLUGS}
+        cls.expected_tags = dict(EXPECTED_TAGS)  # the committed rows: four pass^3 (Inkling with its contrast), two one-prompt
         cls.expected_tags.update({cls.fixtures[name]["slug"]: [tag] + ([contrast] if contrast else [])
                                   for name, tag, contrast in cls.MIXED})
+        # whose report page is a pass^k report, and whose a one-prompt one: committed records first, then the fixtures
+        cls.pass_pow_k_pages = PASS_POW_K_SLUGS + [cls.fixtures[name]["slug"] for name in ("full", "enum", "leak")]
+        cls.one_prompt_pages = LEGACY_SLUGS + [cls.fixtures["temp07"]["slug"]]
         cls.index = cls.read(cls.out, "index.html")
         cls.llms = cls.read(cls.out, "llms.txt")
 
@@ -4328,8 +4585,8 @@ class MixedProtocolSiteTests(PassPowKSiteTestBase):
 
     def test_only_records_whose_two_rates_disagree_carry_a_contrast_tag(self):
         with_contrast = [slug for slug in self.MIXED_ROWS if "tag-t" in pass_pow_k_row(self.index, slug)]
-        self.assertEqual(with_contrast, [self.slug("enum"), self.slug("leak")])
-        self.assertEqual(self.index.count('class="tag tag-t"'), 2)
+        self.assertEqual(with_contrast, [self.slug("enum"), self.slug("leak"), SEED_SLUGS[5]])  # the fixtures, then the live Inkling record
+        self.assertEqual(self.index.count('class="tag tag-t"'), 3)
         self.assertEqual(self.index.count('<span class="tag">'), 10)  # one protocol tag per row
 
     def test_the_protocol_tag_is_part_of_the_row_search_text(self):
@@ -4349,14 +4606,21 @@ class MixedProtocolSiteTests(PassPowKSiteTestBase):
         self.assertIn('<dd><b>11 of 12 passed.</b> 35 of 36 trials passed (97.2%).</dd>', drawer)
         self.assertIn('<dt>Protocol</dt><dd>pass^3 (3 phrasings per case, server default temperature): '
                       "a case passes only when all 3 pass</dd>", drawer)
-        legacy = pass_pow_k_drawer(self.index, SEED_SLUGS[0])
+        legacy = pass_pow_k_drawer(self.index, SEED_SLUGS[3])  # V13: an archived one-prompt baseline
         self.assertNotIn('<span class="note">3/3</span>', legacy)
         self.assertIn("<p class=\"pn\">Full 12-case harness run, reasoning effort low.</p>", legacy)
+        # the live PARTIAL record under its row: ten cases at 3 of 3, the failed one with its reason, the tally
+        inkling = pass_pow_k_drawer(self.index, SEED_SLUGS[5])
+        self.assertEqual(inkling.count('<span class="note">3/3</span>'), 10)
+        self.assertIn("<span class=\"note\">Forced run skipped because auto passed on 3 of 3 phrasings</span>", inkling)
+        self.assertIn('<span class="note">2/3 trials passed; first failure (trial 2): no tool_calls under tool_choice=auto</span>', inkling)
+        self.assertIn('<p class="pn">%s</p>' % self.PROBE_NOTE, inkling)
+        self.assertIn("<dd><b>11 of 12 passed.</b> 35 of 36 trials passed (97.2%).</dd>", inkling)
 
     def test_methodology_explains_both_protocols_and_the_order_rule(self):
         index = self.index
-        self.assertIn('Every request uses <code>tool_choice="auto"</code>. 3 records were measured as pass^3 (', index)
-        self.assertIn("; 6 records were measured as 1-prompt · temp=0 (one fixed prompt per case at temperature=0); "
+        self.assertIn('Every request uses <code>tool_choice="auto"</code>. 7 records were measured as pass^3 (', index)
+        self.assertIn("; 2 records were measured as 1-prompt · temp=0 (one fixed prompt per case at temperature=0); "
                       "1 record was measured as 1-prompt · temp=0.7 (one fixed prompt per case at temperature=0.7); "
                       "the two restraint cases", index)
         self.assertIn("<dt>Protocols</dt><dd><code>pass^k</code> asks each case as k everyday phrasings at the "
@@ -4366,12 +4630,12 @@ class MixedProtocolSiteTests(PassPowKSiteTestBase):
                       "<code>1-prompt · temp=0</code> baseline. Each row is tagged with its protocol.</dd>", index)
         self.assertIn("In a pass^k record the per-case latency and token figures are means over the phrasings; "
                       "every phrasing keeps its own figures in the record.", index)
-        # the 1-prompt temperature=0.7 record runs the harness protocol too, so it counts as 12case-harness
-        self.assertIn("<code>12case-harness</code> (7 records) always covers all 12 cases. "
-                      "<code>12case-pass-pow-k</code> (3 records) covers all 12 cases, several phrasings each.", index)
+        # both 1-prompt records run the harness protocol too (the two committed baselines and the temperature=0.7 fixture)
+        self.assertIn("<code>12case-harness</code> (3 records) always covers all 12 cases. "
+                      "<code>12case-pass-pow-k</code> (7 records) covers all 12 cases, several phrasings each.", index)
         self.assertIn("Every record ran the same 12 cases; the protocol differs per row.", index)
-        self.assertIn("<li>Every record ran the same 12 cases under different protocols, 3 as pass^3 (", index)
-        self.assertIn("6 as 1-prompt · temp=0 (one fixed prompt per case at temperature=0) and 1 as "
+        self.assertIn("<li>Every record ran the same 12 cases under different protocols, 7 as pass^3 (", index)
+        self.assertIn("2 as 1-prompt · temp=0 (one fixed prompt per case at temperature=0) and 1 as "
                       "1-prompt · temp=0.7 (one fixed prompt per case at temperature=0.7), so pass counts are compared "
                       "within a protocol and not across. A pass^k case has to pass on every phrasing, a 1-prompt case "
                       "once. Records kept on the earlier 1-prompt · temp=0 protocol are archived baselines. This is an "
@@ -4384,33 +4648,38 @@ class MixedProtocolSiteTests(PassPowKSiteTestBase):
                       "passing only when all pass); 1-prompt · temp=0 (one fixed prompt per case at temperature=0); "
                       "1-prompt · temp=0.7 (one fixed prompt per case at temperature=0.7). "
                       "Initial investigation: 10 configurations tested on 1 machine.", footer)
-        legacy = self.report(SEED_SLUGS[0])
+        baseline = self.report(SEED_SLUGS[3])
         self.assertIn("Protocols: pass^3 (3 everyday phrasings per case at the server&#x27;s default temperature, a case "
                       "passing only when all pass); 1-prompt · temp=0 (one fixed prompt per case at temperature=0);",
-                      legacy)  # a legacy report sits in the same table and says so
+                      baseline)  # an archived baseline's report sits in the same table and says so
 
-    def test_the_hero_pair_is_the_legacy_story_and_calls_it_that(self):
+    def test_the_hero_pair_names_the_protocol_of_each_build(self):
+        """AtomicChat, a live pass^3 record, against the archived one-prompt V7 failure."""
         self.assertEqual(pass_pow_k_hero_copy(self.index), build_site.hero_copy(self.seeds[SEED_SLUGS[0]], self.seeds[SEED_SLUGS[1]]))
-        self.assertNotIn("Probes ran as", self.index)
-        self.assertEqual(pass_pow_k_held(self.index)["Probes"], "12-case harness for both builds")
+        self.assertIn("Probes ran as %s for the passing build and as %s for the failing one." % (PASS_POW_K_TAG, ONE_PROMPT_TAG),
+                      self.index)
+        self.assertEqual(pass_pow_k_held(self.index)["Probes"], "pass^3 for the passing build, 12-case harness for the failing one")
 
     # ---- C. the report pages ----
     def test_report_configuration_card_states_the_protocol_and_the_two_rates(self):
-        rates = {"full": ("100.0% (12 of 12 cases, all 3 phrasings)", "100.0% (36 of 36 trials)"),
-                 "enum": ("91.7% (11 of 12 cases, all 3 phrasings)", "97.2% (35 of 36 trials)"),
-                 "leak": ("91.7% (11 of 12 cases, all 3 phrasings)", "97.1% (33 of 34 trials)")}  # the forced replay is a trial
-        for name, (pass_pow_k, single) in rates.items():
-            rows = pass_pow_k_spec_rows(self.report(self.slug(name)))
+        clean = ("100.0% (12 of 12 cases, all 3 phrasings)", "100.0% (36 of 36 trials)")
+        rates = {self.slug("full"): clean,
+                 self.slug("enum"): ("91.7% (11 of 12 cases, all 3 phrasings)", "97.2% (35 of 36 trials)"),
+                 self.slug("leak"): ("91.7% (11 of 12 cases, all 3 phrasings)", "97.1% (33 of 34 trials)"),  # forced replay = a trial
+                 SEED_SLUGS[0]: clean, SEED_SLUGS[2]: clean, SEED_SLUGS[4]: clean,  # the live 12/12 records
+                 SEED_SLUGS[5]: ("91.7% (11 of 12 cases, all 3 phrasings)", "97.2% (35 of 36 trials)")}  # live Inkling-2-Mini
+        for slug, (pass_pow_k, single) in rates.items():
+            rows = pass_pow_k_spec_rows(self.report(slug))
             spec, labels = dict(rows), [label for label, _dd in rows]
-            self.assertEqual(spec["Measured by"], "<code>12case-pass-pow-k</code>", name)
+            self.assertEqual(spec["Measured by"], "<code>12case-pass-pow-k</code>", slug)
             self.assertEqual(spec["Protocol"], "pass^3 (3 phrasings per case, server default temperature): "
-                             "a case passes only when all 3 pass", name)
-            self.assertEqual((spec["pass^3 rate"], spec["Single-trial rate"]), (pass_pow_k, single), name)
+                             "a case passes only when all 3 pass", slug)
+            self.assertEqual((spec["pass^3 rate"], spec["Single-trial rate"]), (pass_pow_k, single), slug)
             order = [labels.index(label) for label in ("Protocol", "Tested", "pass^3 rate", "Single-trial rate")]
-            self.assertEqual(order, sorted(order), name)
+            self.assertEqual(order, sorted(order), slug)
 
     def test_legacy_report_card_keeps_the_one_prompt_protocol_and_no_rates(self):
-        for slug in SEED_SLUGS:
+        for slug in LEGACY_SLUGS:
             rows = pass_pow_k_spec_rows(self.report(slug))
             spec, labels = dict(rows), [label for label, _dd in rows]
             self.assertEqual(spec["Measured by"], "<code>12case-harness</code>", slug)
@@ -4431,20 +4700,49 @@ class MixedProtocolSiteTests(PassPowKSiteTestBase):
             self.assertNotIn(needle, page, "%s: %s" % (slug, needle))
 
     def test_the_lede_says_measured_as_only_for_pass_pow_k_records(self):
-        for name, _tag, _contrast in self.MIXED[:3]:
-            lede = pass_pow_k_lede(self.report(self.slug(name)))
+        for slug in self.pass_pow_k_pages:
+            lede = pass_pow_k_lede(self.report(slug))
             self.assertIn("). Measured as pass^3 (3 phrasings per case, server default temperature): a case passes only "
-                          "when all 3 pass. This verdict describes the tested configuration", lede, name)
-        for slug in list(SEED_SLUGS) + [self.slug("temp07")]:
+                          "when all 3 pass. This verdict describes the tested configuration", lede, slug)
+        for slug in self.one_prompt_pages:
             lede = pass_pow_k_lede(self.report(slug))
             self.assertNotIn("Measured as", lede, slug)
             self.assertIn("). This verdict describes the tested configuration", lede, slug)
 
-    def test_legacy_pages_have_no_pass_pow_k_furniture(self):
-        for slug in SEED_SLUGS:
+    def test_one_prompt_pages_have_no_pass_pow_k_furniture(self):
+        for slug in self.one_prompt_pages:
             page = self.report(slug)
             for needle in ('class="trials"', "Measured as", "pass^3 rate", "Single-trial rate", 'class="trl"'):
                 self.assertNotIn(needle, page, "%s: %s" % (slug, needle))
+
+    def test_pass_pow_k_pages_have_the_furniture(self):
+        """The committed records: four pass^3 reports with the phrasing furniture, two archived baselines without."""
+        for slug in self.pass_pow_k_pages:
+            page = self.report(slug)
+            for needle in ('class="trials"', "Measured as", "pass^3 rate", "Single-trial rate", 'class="trl"', "per-trial means"):
+                self.assertIn(needle, page, "%s: %s" % (slug, needle))
+            self.assertEqual(page.count('<details class="trials'), 12, slug)
+
+    def test_the_committed_partial_record_shows_its_failed_phrasing(self):
+        """Inkling-2-Mini: single_zh_args fails on phrasing 2 of 3 and the case table opens exactly that trial list.
+        The model returned empty content, so there is no raw output to show."""
+        slug = SEED_SLUGS[5]
+        page = self.report(slug)
+        self.assertEqual(pass_pow_k_probe_note(page), "Measured by 12case-pass-pow-k. " + self.PROBE_NOTE)
+        is_open, inner = pass_pow_k_trials(pass_pow_k_case_row(page, "single_zh_args"))
+        self.assertTrue(is_open)
+        self.assertTrue(inner.startswith("<summary>3 phrasings, 2 passed</summary>"))
+        self.assertIn("<li class=\"bad\"><b>Trial 2</b> failed <span class=\"tl\">5516 ms</span>"
+                      "<span class=\"phr\">%s</span><span class=\"why\">no tool_calls under tool_choice=auto</span></li>"
+                      % html.escape(INKLING_FAILED_TRIAL["prompt"], quote=True), inner)
+        self.assertEqual(inner.count("<li "), 3)
+        self.assertNotIn("<pre", inner)
+        self.assertEqual((page.count('<details class="trials" open>'), page.count('<details class="trials">')), (1, 11))
+        for case, row in zip(self.seeds[slug]["cases"], pass_pow_k_case_rows(page)):
+            if case["category"] != "canary":
+                self.assertIn('<span class="trl">%d of 3 phrasings</span>' % case["trials_passed"], row, case["case_id"])
+        self.assertNotIn('class="trl"', pass_pow_k_case_row(page, "forced_vs_auto_canary"))
+        self.assertIn("max_tokens=1024", page)  # the source note, verbatim
 
     def test_case_table_shows_the_phrasing_tally_of_every_case(self):
         page = self.report(self.slug("enum"))
@@ -4560,15 +4858,18 @@ class MixedProtocolSiteTests(PassPowKSiteTestBase):
                          'auto on every phrasing</dd></div>')
         self.assertIn('<dd><b>11 of 12 passed.</b> 35 of 36 trials passed (97.2%).</dd>',
                       pass_pow_k_drawer(self.index, self.slug("enum")))  # the same block under the row
+        inkling = pass_pow_k_settings(self.report(SEED_SLUGS[5]))  # the live PARTIAL record says the same
+        self.assertIn('<dd><b>11 of 12 passed.</b> 35 of 36 trials passed (97.2%).</dd>', inkling)
+        self.assertIn('<dt><code>tool_choice="required"</code></dt><dd>Not needed', inkling)  # case 1 passed: no forced run
         legacy = pass_pow_k_settings(self.report(SEED_SLUGS[1]))
         self.assertIn('<dd><b>2 of 12 passed.</b> <code>tool_calls</code> was null</dd>', legacy)
         self.assertNotIn("trials passed", legacy)
 
     def test_probe_note_explains_the_pass_pow_k_run_and_its_means(self):
-        for name, _tag, _contrast in self.MIXED[:3]:
-            self.assertEqual(pass_pow_k_probe_note(self.report(self.slug(name))),
-                             "Measured by 12case-pass-pow-k. " + self.PROBE_NOTE, name)
-        for slug in SEED_SLUGS:
+        for slug in self.pass_pow_k_pages:
+            self.assertEqual(pass_pow_k_probe_note(self.report(slug)),
+                             "Measured by 12case-pass-pow-k. " + self.PROBE_NOTE, slug)
+        for slug in LEGACY_SLUGS:
             self.assertEqual(pass_pow_k_probe_note(self.report(slug)),
                              "Measured by 12case-harness. Full 12-case harness run, reasoning effort low.", slug)
             self.assertNotIn("per-trial means", self.report(slug), slug)
@@ -4588,15 +4889,16 @@ class MixedProtocolSiteTests(PassPowKSiteTestBase):
 
     def test_structured_data_and_meta_description_name_the_protocol(self):
         phrase = ("measured as pass^3 (3 phrasings per case, server default temperature): a case passes only when all 3 pass")
-        for name, _tag, _contrast in self.MIXED[:3]:
-            page = self.report(self.slug(name))
-            self.assertIn("on Apple M5 Pro 64GB (307 GB/s) (%s). Engine Splash 1.9.0" % PASS_POW_K_TAG, page, name)
+        for slug in self.pass_pow_k_pages:
+            page = self.report(slug)
+            self.assertIn("on Apple M5 Pro 64GB (307 GB/s) (%s). Engine %s" % (PASS_POW_K_TAG, self.records[slug]["engine"]),
+                          page, slug)
 
-            descriptions = pass_pow_k_jsonld_descriptions(self.out / "models" / (self.slug(name) + ".html"))
-            self.assertGreaterEqual(len(descriptions), 2, name)  # the Dataset and the TechArticle
+            descriptions = pass_pow_k_jsonld_descriptions(self.out / "models" / (slug + ".html"))
+            self.assertGreaterEqual(len(descriptions), 2, slug)  # the Dataset and the TechArticle
             for description in descriptions:
-                self.assertIn(phrase, description, name)
-        for slug in list(SEED_SLUGS) + [self.slug("temp07")]:
+                self.assertIn(phrase, description, slug)
+        for slug in self.one_prompt_pages:
             page = self.report(slug)
             self.assertNotIn("(%s)" % PASS_POW_K_TAG, page, slug)
             for description in pass_pow_k_jsonld_descriptions(self.out / "models" / (slug + ".html")):
@@ -4616,13 +4918,13 @@ class MixedProtocolSiteTests(PassPowKSiteTestBase):
             self.assertEqual(json.dumps(model, ensure_ascii=False), json.dumps(written, ensure_ascii=False), slug)
             pretty = "\n".join("    " + line for line in json.dumps(written, indent=2, ensure_ascii=False).splitlines())
             self.assertIn(pretty, raw, slug)
-        for name, _tag, _contrast in self.MIXED[:3]:
-            model = [item for item in data["models"] if item["slug"] == self.slug(name)][0]
-            record = self.fixtures[name]
+        for slug in self.pass_pow_k_pages:  # the four committed pass^3 records and the three fixtures
+            model = [item for item in data["models"] if item["slug"] == slug][0]
+            record = self.records[slug]
             for key in ("measurement_mode", "trials_per_case", "temperature_mode", "pass_pow_k_rate", "single_trial_pass_rate"):
-                self.assertEqual(model[key], record[key], "%s: %s" % (name, key))
+                self.assertEqual(model[key], record[key], "%s: %s" % (slug, key))
             self.assertEqual([case["trial_results"] for case in model["cases"]],
-                             [case["trial_results"] for case in record["cases"]], name)
+                             [case["trial_results"] for case in record["cases"]], slug)
         self.assertIn("幫我設一個 07:30 的鬧鐘，標籤是「早上復健」。", raw)  # the Chinese phrasing survives unescaped
 
     def test_data_json_sitemap_and_report_pagers_follow_the_display_order(self):
@@ -4665,11 +4967,23 @@ class MixedProtocolSiteTests(PassPowKSiteTestBase):
         self.assertIn("measurement_mode=12case-harness; protocol: 1-prompt · temp=0.7; probes run:", line)
         self.assertNotIn("pass^k rate", line)
         self.assertNotIn(", 3/3)", line)
-        for slug in SEED_SLUGS:
+        for slug in LEGACY_SLUGS:  # the two archived baselines
             line = self.probes_run_line(pass_pow_k_llms_block(self.llms, slug))
             self.assertIn("measurement_mode=12case-harness; protocol: 1-prompt · temp=0; probes run:", line)
             self.assertNotIn("pass^k rate", line)
             self.assertNotIn(", 3/3)", line)
+        # the committed pass^3 records: the three 12/12 ones at 36 of 36, Inkling-2-Mini at 35 of 36
+        for slug in PASS_POW_K_SLUGS[:3]:
+            line = self.probes_run_line(pass_pow_k_llms_block(self.llms, slug))
+            self.assertIn("measurement_mode=12case-pass-pow-k; protocol: pass^3 · temp=default; pass^k rate 100.0%, "
+                          "single-trial rate 100.0% (36 of 36 trials); probes run:", line)
+        block = pass_pow_k_llms_block(self.llms, SEED_SLUGS[5])
+        self.assertIn("PARTIAL 11/12 probes.", block)
+        line = self.probes_run_line(block)
+        self.assertIn("measurement_mode=12case-pass-pow-k; protocol: pass^3 · temp=default; pass^k rate 91.7%, "
+                      "single-trial rate 97.2% (35 of 36 trials); probes run: single_leading_zero (pass, 3/3), "
+                      "single_zh_args (fail, 2/3), parallel_two_tools (pass, 3/3), ", line)
+        self.assertTrue(line.endswith(", forced_vs_auto_canary (pass)."), line)
 
     def test_llms_txt_compares_within_a_protocol_when_both_are_present(self):
         self.assertIn("Records ran the same 12 cases under different protocols (pass^3 · temp=default, 1-prompt · temp=0, "
@@ -4684,15 +4998,15 @@ class MixedProtocolSiteTests(PassPowKSiteTestBase):
         titles = pass_pow_k_plot_titles(self.index)
         self.assertEqual(sorted(titles), sorted([SEED_SLUGS[0], SEED_SLUGS[1], SEED_SLUGS[2], self.slug("enum"), self.slug("leak")]))
         suffix = html.escape("probes passed under tool_choice=auto", quote=True)
-        for name in ("enum", "leak"):
-            self.assertTrue(titles[self.slug(name)].endswith("%s (%s)" % (suffix, PASS_POW_K_TAG)), "%s: %s" % (name, titles[self.slug(name)]))
-        for slug in (SEED_SLUGS[0], SEED_SLUGS[1], SEED_SLUGS[2]):
-            self.assertTrue(titles[slug].endswith(suffix), "%s: %s" % (slug, titles[slug]))
-            self.assertNotIn("temp=", titles[slug], slug)
+        # every pass^3 record with a measured speed: the two fixtures and the live AtomicChat and Qwen4 uncensored records
+        for slug in (self.slug("enum"), self.slug("leak"), SEED_SLUGS[0], SEED_SLUGS[2]):
+            self.assertTrue(titles[slug].endswith("%s (%s)" % (suffix, PASS_POW_K_TAG)), "%s: %s" % (slug, titles[slug]))
+        self.assertTrue(titles[SEED_SLUGS[1]].endswith(suffix))  # the archived V7 baseline: an unchanged one-prompt point
+        self.assertNotIn("temp=", titles[SEED_SLUGS[1]])
         alt = html.unescape(re.search(r'<span class="vh">\. Plotted: (.*?)</span>', self.index).group(1))
         self.assertIn("%s: 90.5 coding tok/s, 11 of 12 probes passed (%s);"
                       % (self.fixtures["enum"]["display_name"], PASS_POW_K_TAG), alt)
-        self.assertEqual(alt.count("probes passed (%s)" % PASS_POW_K_TAG), 2)
+        self.assertEqual(alt.count("probes passed (%s)" % PASS_POW_K_TAG), 4)
         self.assertTrue(alt.endswith("%s: 87.0 coding tok/s, 2 of 12 probes passed" % self.seeds[SEED_SLUGS[1]]["display_name"]), alt)
         for name in ("full", "temp07"):  # no measured coding tok/s: never drawn, at zero or anywhere else
             self.assertNotIn('data-slug="%s"' % self.slug(name), self.index, name)
@@ -4729,7 +5043,8 @@ class MixedProtocolSiteTests(PassPowKSiteTestBase):
 # F. Comparability copy: how far pass counts may be compared, said for whatever was measured
 # ----------------------------------------------------------------------------------------------
 class ProtocolCopyTests(PassPowKSiteTestBase):
-    """Pure functions over record lists: seeds only, seeds plus pass^k, pass^k only, hand-run, none."""
+    """Pure functions over record lists: one-prompt seeds only, seeds plus pass^k, pass^k only, the committed mixed
+    seeds, hand-run, none."""
 
     HAND_RUN_CAVEAT = ("Records were probed with different case counts (12-case harness versus hand-run probes), so pass "
                        "counts are not directly comparable between rows. This is an initial investigation, not a "
@@ -4739,12 +5054,15 @@ class ProtocolCopyTests(PassPowKSiteTestBase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.seeds_only = [cls.seeds[slug] for slug in SEED_SLUGS]
+        # the six records as the v1 harness would have written them: the all-one-prompt baseline these copy tests
+        # were written against (the committed seeds hold four pass^3 records, see the committed_seeds tests)
+        cls.seeds_only = [cls.legacy_seeds[slug] for slug in SEED_SLUGS]
+        cls.committed_seeds = [cls.seeds[slug] for slug in SEED_SLUGS]
         cls.full, cls.enum, cls.leak = (pass_pow_k_fixture(name) for name in ("full", "enum", "leak"))
         cls.pass_pow_k_only = [cls.full, cls.enum, cls.leak]
         cls.mixed = cls.seeds_only + cls.pass_pow_k_only
         cls.temp07, cls.temp10 = pass_pow_k_fixture("temp07"), pass_pow_k_fixture("temp10")
-        cls.hand = make_hand_run_record(cls.seeds[SEED_SLUGS[5]], "fixture-hand-run")
+        cls.hand = make_hand_run_record(cls.seeds[SEED_SLUGS[5]], "fixture-hand-run")  # from the live pass^3 seed
         build_site.validate_result(cls.hand, "hand")
 
     def test_seeds_only_keeps_the_comparable_sentence(self):
@@ -4754,6 +5072,34 @@ class ProtocolCopyTests(PassPowKSiteTestBase):
                                "have no measured coding tok/s, so the order of the table is a reading aid and not a speed ranking.")
         self.assertNotIn("not a calibrated benchmark", text)
         self.assertNotIn("different protocols", text)
+
+    def test_the_committed_seeds_compare_within_a_protocol_only(self):
+        """The six seeds as committed: four live pass^3 records next to the two archived one-prompt baselines."""
+        live = self.committed_seeds
+        self.assertEqual([build_site.protocol_tag(rec) for rec in live], [EXPECTED_TAGS[rec["slug"]][0] for rec in live])
+        self.assertEqual(build_site._tag_counts(live), [(PASS_POW_K_TAG, 4), (ONE_PROMPT_TAG, 2)])
+        self.assertEqual(build_site.comparability_text(live),
+                         "Every record ran the same 12 cases under different protocols, 4 as pass^3 (3 everyday phrasings per case "
+                         "at the server's default temperature, a case passing only when all pass) and 2 as 1-prompt · temp=0 (one "
+                         "fixed prompt per case at temperature=0), so pass counts are compared within a protocol and not across. "
+                         "A pass^k case has to pass on every phrasing, a 1-prompt case once. Records kept on the earlier "
+                         "1-prompt · temp=0 protocol are archived baselines. This is an initial investigation, not a calibrated "
+                         "benchmark.")
+        self.assertEqual(build_site._order_note(live), "Every record ran the same 12 cases; the protocol differs per row.")
+        self.assertEqual(build_site._probes_text(live), "4 by pass^3, 2 by 12-case harness")
+        self.assertEqual(build_site.protocol_footer_note(live),
+                         " Protocols: pass^3 (3 everyday phrasings per case at the server's default temperature, a case passing "
+                         "only when all pass); 1-prompt · temp=0 (one fixed prompt per case at temperature=0).")
+        self.assertEqual(build_site.protocol_intro(live),
+                         "Every request uses %s. 4 records were measured as pass^3 (3 everyday phrasings per case at the server's "
+                         "default temperature, a case passing only when all pass); 2 records were measured as 1-prompt · temp=0 "
+                         "(one fixed prompt per case at temperature=0)" % self.AUTO)
+        llms = build_site.render_llms_txt(live, SITE_URL)
+        self.assertIn("Records ran the same 12 cases under different protocols (pass^3 · temp=default, 1-prompt · temp=0), so "
+                      "pass counts are compared within a protocol and not across;", llms)
+        self.assertEqual(llms.count("measurement_mode=12case-pass-pow-k; protocol: pass^3 · temp=default;"), 4)
+        self.assertEqual(llms.count("measurement_mode=12case-harness; protocol: 1-prompt · temp=0; probes run:"), 2)
+        self.assertNotIn("pass counts are directly comparable", llms)
 
     def test_seeds_plus_pass_pow_k_compare_within_a_protocol_only(self):
         text = build_site.comparability_text(self.mixed)
@@ -4868,11 +5214,12 @@ class ProtocolCopyTests(PassPowKSiteTestBase):
 
     def test_tag_counts_put_pass_pow_k_first_by_k_then_one_prompt_then_hand_run(self):
         k5, pass3temp07 = pass_pow_k_fixture("k5"), pass_pow_k_fixture("pass3temp07")
+        # the live AtomicChat seed is a pass^3 record and the live V7 seed an archived one-prompt baseline
         records = [self.hand, self.temp07, self.seeds[SEED_SLUGS[0]], self.full, pass3temp07, self.leak,
                    self.temp10, self.seeds[SEED_SLUGS[1]], k5]
         self.assertEqual(build_site._tag_counts(records), [  # inside a kind: the server default first, then ascending
-            (PASS_POW_K_TAG, 2), (PASS_POW_K_TEMP07_TAG, 1), (PASS_POW_K5_TAG, 1),
-            (ONE_PROMPT_TAG, 3), (ONE_PROMPT_TEMP07_TAG, 1), (HAND_RUN_TAG, 1),
+            (PASS_POW_K_TAG, 3), (PASS_POW_K_TEMP07_TAG, 1), (PASS_POW_K5_TAG, 1),
+            (ONE_PROMPT_TAG, 2), (ONE_PROMPT_TEMP07_TAG, 1), (HAND_RUN_TAG, 1),
         ])
         self.assertEqual(build_site._tag_counts([]), [])
         cold = make_pass_pow_k_record("fixture-pass3-temp0", temperature=0.0)
@@ -4881,7 +5228,7 @@ class ProtocolCopyTests(PassPowKSiteTestBase):
                          ["pass^3 · temp=default", "pass^3 · temp=0", "pass^3 · temp=10"])
 
     def test_hero_fallback_tail_names_the_protocols_when_they_differ(self):
-        qwen = self.seeds[SEED_SLUGS[2]]  # a PASS record with no FAIL partner: the hero falls back to counts
+        qwen = self.legacy_seeds[SEED_SLUGS[2]]  # a one-prompt PASS record with no FAIL partner: the hero falls back to counts
         tail = "throughput comes from separate benchmark sessions, so this is not a like-for-like speed ranking."
         fallback = build_site.hero_html([qwen, self.full])
         self.assertIn("2 passed every probe and 0 failed. Every record ran the same 12 cases under different protocols "
@@ -4895,6 +5242,11 @@ class ProtocolCopyTests(PassPowKSiteTestBase):
                       pass_pow_k_hero_copy(build_site.hero_html([qwen, self.temp10])))
         self.assertIn(" Probe counts differ between records, so this is an initial investigation and not a like-for-like ranking.",
                       pass_pow_k_hero_copy(build_site.hero_html([qwen, self.hand])))
+        # the live Qwen4 uncensored seed is a pass^3 record: next to a pass^3 fixture the table runs one protocol
+        live = build_site.hero_html([self.seeds[SEED_SLUGS[2]], self.full])
+        self.assertIn("Every record ran the same 12 cases under pass^3, so pass counts are comparable; " + tail,
+                      pass_pow_k_hero_copy(live))
+        self.assertEqual(pass_pow_k_held(live)["Probes"], "2 by pass^3")
 
     def test_llms_txt_compares_whatever_the_mix_allows(self):
         seeds = build_site.render_llms_txt(self.seeds_only, SITE_URL)
@@ -4936,16 +5288,20 @@ class ProtocolHeroTests(PassPowKSiteTestBase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        # the committed AtomicChat seed is itself a pass^3 record; the v1 one-prompt record it replaced is the baseline
         cls.atomicchat, cls.v7, cls.v13 = cls.seeds[cls.ATOMICCHAT], cls.seeds[cls.V7], cls.seeds[cls.V13]
+        cls.legacy_atomicchat = cls.legacy_seeds[cls.ATOMICCHAT]
         tested = {"tested_at": cls.atomicchat["tested_at"]}  # a drop-in for the seed: same test date, same place in the order
         cls.copy = make_pass_pow_k_record(cls.COPY_SLUG, like=cls.atomicchat, **tested)
         cls.later_copy = make_pass_pow_k_record(cls.LATER_COPY_SLUG, like=cls.atomicchat, **tested)
         cls.replacement = make_pass_pow_k_record(cls.ATOMICCHAT, like=cls.atomicchat, **tested)
-        cls.legacy_out = Path(cls.workspace.name) / "legacy-site"
-        build_site.build(str(DATA_DIR), str(cls.legacy_out), SITE_URL)  # the six seeds as committed, read in place
+        cls.live_out = Path(cls.workspace.name) / "committed-site"
+        build_site.build(str(DATA_DIR), str(cls.live_out), SITE_URL)  # the six seeds as committed, read in place
+        _data, cls.legacy_out = cls.build_records("hero-legacy", legacy=True)  # the six as one-prompt records
         _data, cls.mixed_out = cls.build_records("hero-mixed", [cls.copy])
         _data, cls.replaced_out = cls.build_records("hero-replaced", [cls.replacement], drop=[cls.ATOMICCHAT])
         _data, cls.tie_out = cls.build_records("hero-tie", [cls.later_copy])
+        _data, cls.legacy_tie_out = cls.build_records("hero-legacy-tie", [cls.later_copy], legacy=True)
 
     @classmethod
     def fix_line(cls):
@@ -4976,11 +5332,13 @@ class ProtocolHeroTests(PassPowKSiteTestBase):
 
     def test_hero_copy_and_held_rows_name_both_protocols(self):
         self.assertEqual(build_site.hero_copy(self.copy, self.v7), self.MIXED_COPY)
-        self.assertEqual(build_site.hero_copy(self.atomicchat, self.v7), self.LEGACY_COPY)
+        self.assertEqual(build_site.hero_copy(self.atomicchat, self.v7), self.MIXED_COPY)  # the live seed runs pass^3 too
+        self.assertEqual(build_site.hero_copy(self.legacy_atomicchat, self.v7), self.LEGACY_COPY)  # one protocol: no protocol sentence
         self.assertEqual(dict(build_site.held_rows(self.copy, self.v7))["Probes"], self.MIXED_PROBES)
         self.assertNotIn("Fix verified", dict(build_site.held_rows(self.copy, self.v7)))  # only with a record that proves the fix
         rows = dict(build_site.held_rows(self.copy, self.v7, self.v13))
         self.assertEqual((rows["Probes"], rows["Fix verified"]), (self.MIXED_PROBES, self.fix_line()))
+        self.assertEqual(dict(build_site.held_rows(self.legacy_atomicchat, self.v7))["Probes"], "12-case harness for both builds")
 
     def test_seeds_plus_the_copy_keep_the_v7_to_v13_story_and_name_both_protocols(self):
         index = self.read(self.mixed_out, "index.html")
@@ -4988,13 +5346,14 @@ class ProtocolHeroTests(PassPowKSiteTestBase):
         self.assertEqual(pass_pow_k_hero_copy(index), self.MIXED_COPY)
         self.assertEqual(pass_pow_k_held(index)["Probes"], self.MIXED_PROBES)
         self.assertEqual(pass_pow_k_tags(pass_pow_k_row(index, self.COPY_SLUG)), [PASS_POW_K_TAG])
-        self.assertEqual(pass_pow_k_tags(pass_pow_k_row(index, self.ATOMICCHAT)), [ONE_PROMPT_TAG])
+        self.assertEqual(pass_pow_k_tags(pass_pow_k_row(index, self.ATOMICCHAT)), [PASS_POW_K_TAG])  # the live seed
         self.assertEqual(pass_pow_k_tags(pass_pow_k_row(index, self.V7)), [ONE_PROMPT_TAG])
         titles = pass_pow_k_plot_titles(index)
-        self.assertTrue(titles[self.COPY_SLUG].endswith("probes passed under tool_choice=auto (%s)" % PASS_POW_K_TAG))
+        for slug in (self.COPY_SLUG, self.ATOMICCHAT):
+            self.assertTrue(titles[slug].endswith("probes passed under tool_choice=auto (%s)" % PASS_POW_K_TAG), slug)
         self.assertTrue(titles[self.V7].endswith("probes passed under tool_choice=auto"))
         # the copy ties with the seed on date and harmonic mean, so the slug decides: it comes right before the seed
-        self.assertEqual(pass_pow_k_row_slugs(index), EXPECTED_SORTED_SLUGS[:3] + [self.COPY_SLUG] + EXPECTED_SORTED_SLUGS[3:])
+        self.assertEqual(pass_pow_k_row_slugs(index), EXPECTED_SORTED_SLUGS[:1] + [self.COPY_SLUG] + EXPECTED_SORTED_SLUGS[1:])
         self.assert_page_well_formed(self.mixed_out / "index.html", "index.html")
 
     def test_replacing_the_legacy_record_by_its_pass_pow_k_run_keeps_the_story(self):
@@ -5008,26 +5367,53 @@ class ProtocolHeroTests(PassPowKSiteTestBase):
         models = json.loads(self.read(self.replaced_out, "data.json"))["models"]
         self.assertEqual([record["slug"] for record in build_site.pick_story(models)], [self.ATOMICCHAT, self.V7])
 
-    def test_when_the_copy_ties_with_the_seed_the_hero_still_describes_the_pair_it_shows(self):
-        """Two equal PASS records of one build tie in pick_story, and the tie goes to the lower slug: a copy whose slug
-        sorts after the seed's leaves the legacy record in the hero. The hero then describes that legacy pair, which ran
-        one protocol, so it must not borrow the copy's protocol; the copy is still tagged in the table."""
+    def test_when_the_copy_ties_with_the_legacy_seed_the_hero_still_describes_the_pair_it_shows(self):
+        """Two equal PASS records of one build tie in pick_story, and the tie goes to the lower slug: on a one-prompt
+        table, a copy whose slug sorts after the seed's leaves the legacy record in the hero. The hero then describes
+        that legacy pair, which ran one protocol, so it must not borrow the copy's protocol; the copy is still tagged
+        in the table."""
+        good, bad = build_site.pick_story(list(self.legacy_seeds.values()) + [self.later_copy])
+        self.assertEqual((good["slug"], bad["slug"]), (self.ATOMICCHAT, self.V7))
+        index = self.read(self.legacy_tie_out, "index.html")
+        self.assert_v7_to_v13_story(index, self.ATOMICCHAT)
+        self.assertEqual(pass_pow_k_hero_copy(index), self.LEGACY_COPY)
+        self.assertEqual(pass_pow_k_held(index)["Probes"], "12-case harness for both builds")
+        self.assertNotIn("Probes ran as", index)
+        self.assertEqual(pass_pow_k_tags(pass_pow_k_row(index, self.ATOMICCHAT)), [ONE_PROMPT_TAG])
+        self.assertEqual(pass_pow_k_tags(pass_pow_k_row(index, self.LATER_COPY_SLUG)), [PASS_POW_K_TAG])
+
+    def test_when_the_copy_ties_with_the_committed_seed_the_hero_names_the_seed_it_shows(self):
+        """The same tie on the committed seeds: the pass^3 seed stays in the hero with its own protocol, and the copy
+        is still tagged in the table right after it."""
         good, bad = build_site.pick_story(list(self.seeds.values()) + [self.later_copy])
         self.assertEqual((good["slug"], bad["slug"]), (self.ATOMICCHAT, self.V7))
         index = self.read(self.tie_out, "index.html")
         self.assert_v7_to_v13_story(index, self.ATOMICCHAT)
-        self.assertEqual(pass_pow_k_hero_copy(index), self.LEGACY_COPY)
-        self.assertEqual(pass_pow_k_held(index)["Probes"], "12-case harness for both builds")
-        self.assertNotIn("Probes ran as", index)
+        self.assertEqual(pass_pow_k_hero_copy(index), self.MIXED_COPY)
+        self.assertEqual(pass_pow_k_held(index)["Probes"], self.MIXED_PROBES)
         self.assertEqual(pass_pow_k_tags(pass_pow_k_row(index, self.LATER_COPY_SLUG)), [PASS_POW_K_TAG])
+        self.assertEqual(pass_pow_k_row_slugs(index), EXPECTED_SORTED_SLUGS[:2] + [self.LATER_COPY_SLUG] + EXPECTED_SORTED_SLUGS[2:])
 
-    def test_legacy_seeds_only_keep_the_unchanged_hero(self):
+    def test_a_pure_one_prompt_table_keeps_the_unchanged_hero(self):
+        """The six records as the v1 harness wrote them: one protocol, so the hero says nothing about protocols.
+        (Their diagnosis prose still describes the live pass^3 runs it was written for.)"""
         index = self.read(self.legacy_out, "index.html")
         self.assert_v7_to_v13_story(index, self.ATOMICCHAT)
         self.assertEqual(pass_pow_k_hero_copy(index), self.LEGACY_COPY)
         self.assertEqual(pass_pow_k_held(index)["Probes"], "12-case harness for both builds")
-        self.assertNotIn("Probes ran as", index)
-        self.assertNotIn("pass^3", index)
+        hero = index[index.index('<section class="hero"'):index.index('<section id="leaderboard"')]
+        self.assertNotIn("Probes ran as", hero)
+        self.assertNotIn("pass^3", hero)
+        self.assertNotIn("pass^3", index[index.index('<section id="methodology"'):])  # nor does the methodology
+
+    def test_the_committed_seeds_show_the_mixed_protocol_hero(self):
+        """The seeds as committed (four pass^3 records, two archived one-prompt baselines), built in place: the
+        AtomicChat seed is the passing build, so the hero names the protocol of each build."""
+        index = self.read(self.live_out, "index.html")
+        self.assert_v7_to_v13_story(index, self.ATOMICCHAT)
+        self.assertEqual(pass_pow_k_hero_copy(index), self.MIXED_COPY)
+        self.assertEqual(pass_pow_k_held(index)["Probes"], self.MIXED_PROBES)
+        self.assertEqual(pass_pow_k_row_slugs(index), EXPECTED_SORTED_SLUGS)
 
     def test_two_one_prompt_temperatures_are_two_protocols_in_the_hero(self):
         # spelled to sort before the seed's slug, so it wins the otherwise even tie in pick_story
@@ -5052,10 +5438,12 @@ class ProtocolPlotTests(PassPowKSiteTestBase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        # the committed AtomicChat seed is a pass^3 record; its v1 one-prompt record is the unchanged point here
         cls.atomicchat, cls.v7 = cls.seeds[SEED_SLUGS[0]], cls.seeds[SEED_SLUGS[1]]
+        cls.legacy_atomicchat = cls.legacy_seeds[SEED_SLUGS[0]]
         cls.copy = make_pass_pow_k_record("muse-glimmer-15-atomicchat-pass3-splash190-m5pro", like=cls.atomicchat,
                                           tested_at=cls.atomicchat["tested_at"])
-        cls.plot = build_site.plot_html([cls.copy, cls.atomicchat, cls.v7])
+        cls.plot = build_site.plot_html([cls.copy, cls.legacy_atomicchat, cls.v7])
         cls.alt = html.unescape(re.search(r'<span class="vh">\. Plotted: (.*?)</span>', cls.plot).group(1))
 
     def test_a_pass_pow_k_point_carries_its_tag_in_the_title_and_the_alt_text(self):
@@ -5072,11 +5460,21 @@ class ProtocolPlotTests(PassPowKSiteTestBase):
 
     def test_one_prompt_points_are_unchanged(self):
         titles = pass_pow_k_plot_titles(self.plot)
-        for record, passed in ((self.atomicchat, 12), (self.v7, 2)):
+        for record, passed in ((self.legacy_atomicchat, 12), (self.v7, 2)):
             speed = build_site.display(record["metrics"]["coding_tok_s"], "coding_tok_s")
             self.assertEqual(titles[record["slug"]], html.escape(
                 "%s: %s coding tok/s, %d of 12 probes passed under tool_choice=auto" % (record["display_name"], speed, passed),
                 quote=True), record["slug"])
+
+    def test_the_committed_plot_tags_the_pass_pow_k_seeds_and_not_the_archived_baseline(self):
+        """Of the three plotted committed records, AtomicChat and Qwen4 uncensored are live pass^3 records and V7 the
+        archived one-prompt baseline."""
+        titles = pass_pow_k_plot_titles(build_site.plot_html(list(self.seeds.values())))
+        self.assertEqual(sorted(titles), sorted(PLOTTED_SLUGS))
+        for slug in (SEED_SLUGS[0], SEED_SLUGS[2]):
+            self.assertTrue(titles[slug].endswith("probes passed under tool_choice=auto (%s)" % PASS_POW_K_TAG), titles[slug])
+        self.assertTrue(titles[self.v7["slug"]].endswith("probes passed under tool_choice=auto"), titles[self.v7["slug"]])
+        self.assertNotIn("temp=", titles[self.v7["slug"]])
 
 
 # ----------------------------------------------------------------------------------------------
@@ -5086,13 +5484,50 @@ class ProtocolHelperTests(PassPowKSiteTestBase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.seed = cls.seeds[SEED_SLUGS[0]]
+        # the committed AtomicChat seed is a pass^3 record: its v1 one-prompt record is the "seed" of these helpers
+        cls.seed = cls.legacy_seeds[SEED_SLUGS[0]]
         cls.full, cls.enum, cls.leak = (pass_pow_k_fixture(name) for name in ("full", "enum", "leak"))
         cls.all_fail = pass_pow_k_fixture("all_fail")
         cls.temp07, cls.temp10 = pass_pow_k_fixture("temp07"), pass_pow_k_fixture("temp10")
         cls.k5, cls.pass3temp07 = pass_pow_k_fixture("k5"), pass_pow_k_fixture("pass3temp07")
-        cls.hand = make_hand_run_record(cls.seeds[SEED_SLUGS[5]], "fixture-hand-run")
+        cls.hand = make_hand_run_record(cls.seeds[SEED_SLUGS[5]], "fixture-hand-run")  # from the live pass^3 seed
         cls.enum_case = CASE_IDS.index("enum_strict")
+
+    def test_the_committed_seeds_read_as_their_own_protocol(self):
+        """Four live pass^3 records and two archived one-prompt baselines, each read off its own fields."""
+        for slug in PASS_POW_K_SLUGS[:3]:  # the three 12/12 records: no contrast tag
+            record = self.seeds[slug]
+            self.assertEqual(build_site.probe_protocol(record), (3, "default"), slug)
+            self.assertEqual(build_site.protocol_tag(record), PASS_POW_K_TAG, slug)
+            self.assertEqual(build_site.protocol_text(record),
+                             "pass^3 (3 phrasings per case, server default temperature): a case passes only when all 3 pass", slug)
+            self.assertEqual(build_site.trial_tally(record), (36, 36), slug)
+            self.assertEqual(build_site.trial_tally_text(record["cases"][0]), "3/3", slug)
+            self.assertIsNone(build_site.trial_contrast(record), slug)
+            self.assertEqual(build_site.protocol_badge(record), '<span class="tag">%s</span>' % PASS_POW_K_TAG, slug)
+        inkling = self.seeds[SEED_SLUGS[5]]
+        self.assertEqual(build_site.trial_tally(inkling), (35, 36))
+        self.assertEqual(build_site.trial_tally_text(inkling["cases"][1]), "2/3")
+        self.assertEqual(build_site.protocol_badge(inkling),
+                         '<span class="tag">pass^3 · temp=default</span><span class="tag tag-t">35 of 36 trials passed (97.2%)</span>')
+        for slug in LEGACY_SLUGS:
+            record = self.seeds[slug]
+            self.assertEqual(build_site.probe_protocol(record), (1, 0.0), slug)
+            self.assertEqual(build_site.protocol_tag(record), ONE_PROMPT_TAG, slug)
+            self.assertEqual(build_site.trial_tally(record), (0, 0), slug)
+
+    def test_a_hand_run_record_carries_no_harness_protocol(self):
+        """The hand-run fixture is cut from the live pass^3 Inkling seed and must not inherit its protocol."""
+        self.assertEqual((self.hand["measurement_mode"], self.hand["total_cases"], len(self.hand["cases"])),
+                         ("manual-verified-probe", 1, 1))
+        self.assertEqual(build_site.protocol_tag(self.hand), HAND_RUN_TAG)
+        self.assertEqual(build_site.probe_protocol(self.hand), (1, 0.0))
+        for key in PASS_POW_KEYS:
+            self.assertNotIn(key, self.hand, key)
+        for key in TRIAL_KEYS:
+            self.assertNotIn(key, self.hand["cases"][0], key)
+        self.assertEqual(build_site.trial_tally(self.hand), (0, 0))
+        self.assertIsNone(build_site.validate_result(self.hand, "hand.json"))
 
     def test_probe_protocol_defaults_to_one_prompt_at_temperature_zero(self):
         self.assertEqual(build_site.probe_protocol({}), (1, 0.0))

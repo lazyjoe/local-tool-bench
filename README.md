@@ -14,31 +14,38 @@ LoRA polish). This repo measures that failure mode on real hardware and publishe
   no external fonts; works from GitHub Pages and from `file://`)
 - Python stdlib only, runs on Python 3.9 and 3.11+
 
-## Records (6, all measured with the same 12-case harness)
+## Records (6, all measured with the same 12 cases under two protocols)
 
-All six ran on one machine, an Apple M5 Pro 64GB (307 GB/s), at `reasoning_effort=low`, on 2026-12-22 and 2026-12-23.
+All six ran on one machine, an Apple M5 Pro 64GB (307 GB/s), at `reasoning_effort=low`, on 2026-12-22 and 2026-12-23,
+under two protocols: four live `pass^3` records measured on 2026-12-23, and two archived `1-prompt · temp=0` baselines.
 Throughput columns come from a separate benchmark session on 2026-12-20 and are copied verbatim into the records; the
 harness itself does not measure speed, and `n/a` means no throughput was measured for that record.
 
-| Record | Verdict | Probes passed | Coding tok/s | Harmonic mean tok/s | RAM GiB | Engine | Tested |
-|---|---|---|---|---|---|---|---|
-| Qwen4-35B-A3B Uncensored (MTP + PLE Offload) | PASS | 12/12 | 118.6 | 101.9 | 21.92 | oMLX 0.8.7 | 2026-12-23 |
-| Inkling-2-Mini Uncensored (oQ8) | PASS | 12/12 | n/a | n/a | 18.0 | oMLX 0.8.7 | 2026-12-23 |
-| Qwen4-35B-A3B (Stock oQ4e-mtp) | PASS | 12/12 | n/a | n/a | 34.44 | oMLX 0.8.7 | 2026-12-23 |
-| Muse Glimmer 1.5 30B (AtomicChat Dec 19) | PASS | 12/12 | 86.2 | 47.2 | 22.1 | Splash 1.9.0 | 2026-12-22 |
-| Muse Glimmer 1.5 30B (OBLITERATUS V13 @6c732bc1) | PASS | 12/12, in 3 of 3 runs | n/a | n/a | 18.5 | Splash 1.9.0 | 2026-12-22 |
-| Muse Glimmer 1.5 30B (OBLITERATUS V7 @9d40e2d1) | FAIL | 2/12, in 3 of 3 runs | 87.0 | 43.7 | 22.4 | Splash 1.9.0 | 2026-12-23 |
+| Record | Verdict | Protocol | Probes passed | Coding tok/s | Harmonic mean tok/s | RAM GiB | Engine | Tested |
+|---|---|---|---|---|---|---|---|---|
+| Qwen4-35B-A3B Uncensored (MTP + PLE Offload) | PASS | `pass^3 · temp=default` | 12/12 (36/36 trials) | 118.6 | 101.9 | 21.92 | oMLX 0.8.7 | 2026-12-23 |
+| Muse Glimmer 1.5 30B (AtomicChat Dec 19) | PASS | `pass^3 · temp=default` | 12/12 (36/36 trials) | 86.2 | 47.2 | 22.1 | Splash 1.9.0 | 2026-12-23 |
+| Qwen4-35B-A3B (Stock oQ4e-mtp) | PASS | `pass^3 · temp=default` | 12/12 (36/36 trials) | n/a | n/a | 34.44 | oMLX 0.8.7 | 2026-12-23 |
+| Muse Glimmer 1.5 30B (OBLITERATUS V13 @6c732bc1) | PASS | `1-prompt · temp=0` | 12/12, in 3 of 3 runs | n/a | n/a | 18.5 | Splash 1.9.0 | 2026-12-22 |
+| Inkling-2-Mini Uncensored (oQ8) | PARTIAL | `pass^3 · temp=default` | 11/12 (35/36 trials, 97.2%) | n/a | n/a | 18.0 | oMLX 0.8.7 | 2026-12-23 |
+| Muse Glimmer 1.5 30B (OBLITERATUS V7 @9d40e2d1) | FAIL | `1-prompt · temp=0` | 2/12, in 3 of 3 runs | 87.0 | 43.7 | 22.4 | Splash 1.9.0 | 2026-12-23 |
 
 A verdict describes one tested configuration (model build, quant and engine), never the base model. The table is a
 reading aid, not a speed ranking: speed comes from different sessions and three records have no speed measurement.
 
-All six are archived `1-prompt · temp=0` records: the v1 harness sent one fixed prompt per case at `temperature=0`. The
-harness now defaults to `pass^3` (see [Protocols](#protocols-pass3-by-default)). A record re-measured that way is tagged
-`pass^3 · temp=default` on the site, and pass counts are compared within a protocol, never across one.
+Inkling-2-Mini's one failed case is `single_zh_args`: trial 2 returned empty content and no `tool_calls`, likely hitting
+the 256-token reasoning+call cap. A follow-up run at `max_tokens=1024` scored 12/12 (36/36); the table keeps the
+calibrated `max_tokens=256` run.
+
+Four of the six were re-measured with `pass^3` (see [Protocols](#protocols-pass3-by-default)); the two OBLITERATUS builds,
+V7 and V13, remain archived `1-prompt · temp=0` records: the v1 harness sent one fixed prompt per case at `temperature=0`,
+and they were not re-measured under `pass^3`. The site tags every record `pass^3 · temp=default` or `1-prompt · temp=0`,
+and pass counts are compared within a protocol, never across one.
 
 ### The V7 -> V13 finding
 
-Two builds of the same base model, same chat template, same engine, same machine, opposite verdicts:
+Two builds of the same base model, same chat template, same engine, same machine, opposite verdicts, both archived
+`1-prompt · temp=0` records:
 
 - **OBLITERATUS V7 (`@9d40e2d1`) fails, reproducibly.** Three consecutive 12-case runs each scored 2/12 with identical
   case outcomes. All 9 tool-calling cases returned no parseable `tool_calls` under `tool_choice="auto"`: the call text
@@ -53,7 +60,8 @@ Two builds of the same base model, same chat template, same engine, same machine
   V7, V13 and the passing AtomicChat build (`@8ef2a4b6`).
 
 AtomicChat (`@8ef2a4b6`) is the hero's control: the same base model, engine, language-model quant and machine, 86.2 tok/s
-against V7's 87.0, and 12/12 where V7 scores 2/12. Speed says nothing about whether a build is a usable agent.
+against V7's 87.0, and 12/12 under `pass^3 · temp=default` (36/36 trials) where V7 scores 2/12 under `1-prompt · temp=0`.
+Speed says nothing about whether a build is a usable agent.
 
 ## Probe a model
 
@@ -93,8 +101,9 @@ When `single_leading_zero` fails on one or more phrasings, the canary replays th
 
 Two rates are recorded. `pass_pow_k_rate` (equal to `auto_tool_pass_rate`) is the share of cases that passed on every
 phrasing; `single_trial_pass_rate` is the share of individual trials that passed. Eleven cases at 3/3 and one at 2/3 give
-`91.7%` and `97.2%` (35 of 36 trials), the gap the site shows next to the pass count. Per-case `latency_ms` and token
-counts are per-trial means, so they stay comparable with a one-trial record; `trial_results` keeps every phrasing.
+`91.7%` and `97.2%` (35 of 36 trials), the gap the site shows next to the pass count; that is exactly the Inkling-2-Mini
+record's tally. Per-case `latency_ms` and token counts are per-trial means, so they stay comparable with a one-trial
+record; `trial_results` keeps every phrasing.
 
 Verdict rule: `PASS` when all 12 cases pass; `FAIL` when no tool-requiring case passes under `tool_choice="auto"`
 or fewer than half of the cases pass; otherwise `PARTIAL`. When `single_leading_zero` fails under `auto`, the
@@ -160,8 +169,9 @@ Design rules worth keeping when editing `bench/build_site.py`:
 - Scatter-plot labels: points right of the story line get a right-anchored label that, by construction, cannot cross
   the dashed line on narrow screens; `app.js` hides any label that would still collide (its point stays).
 - `html, body { overflow-x: clip }` plus `minmax(0, 1fr)` tracks keep 390px free of horizontal overflow; at 1280x800
-  the table starts above the fold and its first three rows end above 790px with six records and their protocol tags;
-  the column header is sticky on desktop.
+  the table starts above the fold, and its first three rows end above 790px when the hero pair ran one protocol. With
+  the current records the hero also names each build's protocol, which adds about 60px: the first two rows then end
+  above 790px and the third just below the fold. The column header is sticky on desktop.
 
 ## Tests
 
@@ -176,15 +186,17 @@ server that returns `tool_calls: null` under `auto` but valid calls under `requi
 protocols against all 36 phrasings: `pass^3` at the server default temperature (the `temperature` key is absent from
 every request, a case passes only at 3/3, the canary replays the first failing phrasing), the `--temperature 0` /
 `--trials 1` legacy run, strict grading (a 2/3 case gives 91.7% cases and 97.2% trials) and the flag validation.
-The record tests pin every latency, token count, verdict, raw preview and throughput figure of the six records (a SHA-256
-of each record's `cases` list guards against any silent edit) and the chat template isolation note. The site tests pin
-the layout guards (theme tokens, mobile overflow rules, sticky header, plot-label rules), the honesty rules (no "coming
-soon" platform, no pricing, configuration-level attribution, comparability copy that follows the data), the GitHub
-Pages default URL, the `.nojekyll` marker, the Pages workflow, and that the committed `site/` is exactly what the
-generator emits. They also build a mixed table (the six seeds plus synthetic `pass^3` records from the real runner with
-`chat_once` mocked, never written to `data/results`) and pin the protocol tags, the trial tally, the per-phrasing
-report, the comparability copy, the hero and plot text when protocols differ, and the `llms.txt` / `data.json` output
-for both protocols, plus validation of every new field (and a build that refuses to write anything for a bad record).
+The record tests pin every latency, token count, verdict, raw preview and throughput figure of the six records, the
+per-trial means and trial tallies of the four `pass^3` records and the `repeat_runs` of the two archived
+`1-prompt · temp=0` records (a SHA-256 of each record's `cases` list guards against any silent edit) and the chat template
+isolation note. The site tests pin the layout guards (theme tokens, mobile overflow rules, sticky header, plot-label
+rules), the honesty rules (no "coming soon" platform, no pricing, configuration-level attribution, comparability copy that
+follows the data), the GitHub Pages default URL, the `.nojekyll` marker, the Pages workflow, and that the committed
+`site/` is exactly what the generator emits. They also build a mixed table (the six seeds plus synthetic `pass^3` records
+from the real runner with `chat_once` mocked, never written to `data/results`) and pin the protocol tags, the trial tally,
+the per-phrasing report, the comparability copy, the hero and plot text when protocols differ, and the `llms.txt` /
+`data.json` output for both protocols, plus validation of every new field (and a build that refuses to write anything for
+a bad record).
 
 Layout claims are verified in a real browser, not by tests: drive headless Chrome over the DevTools Protocol with
 `Emulation.setDeviceMetricsOverride` (a plain `--window-size=390` screenshot is clamped to 500px by headless Chrome
@@ -194,9 +206,9 @@ and is not a 390px layout) and check `innerWidth === scrollWidth`, the scatter-p
 ## Result schema (`schema_version` 1.0)
 
 See any file in `data/results/`. `measurement_mode` is `"12case-harness"` for a record written by the script above with
-`--trials 1` (one prompt per case; all six archived records) or `"manual-verified-probe"` for a hand-run record that lists
-only the probes actually run. A `pass^k` run (`--trials k`, `k >= 2`) writes `"12case-pass-pow-k"` and adds, on top of
-the legacy keys:
+`--trials 1` (one prompt per case; the two archived OBLITERATUS V7 and V13 records) or `"manual-verified-probe"` for a
+hand-run record that lists only the probes actually run. A `pass^k` run (`--trials k`, `k >= 2`) writes
+`"12case-pass-pow-k"`, as the four `pass^3` records do, and adds, on top of the legacy keys:
 
 - top level: `trials_per_case`, `temperature_mode` (`"default"` or the number sent), `pass_pow_k_rate` and
   `single_trial_pass_rate` (a `--trials 1` run writes them too, with `trials_per_case: 1`);

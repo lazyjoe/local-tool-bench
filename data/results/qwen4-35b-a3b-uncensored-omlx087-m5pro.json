@@ -1,6 +1,8 @@
 {
   "schema_version": "1.0",
-  "measurement_mode": "12case-harness",
+  "measurement_mode": "12case-pass-pow-k",
+  "trials_per_case": 3,
+  "temperature_mode": "default",
   "slug": "qwen4-35b-a3b-uncensored-omlx087-m5pro",
   "tested_at": "2026-12-23",
   "model_id": "dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
@@ -17,6 +19,8 @@
   "auto_tool_pass_rate": 100.0,
   "passed_cases": 12,
   "total_cases": 12,
+  "pass_pow_k_rate": 100.0,
+  "single_trial_pass_rate": 100.0,
   "forced_fallback_passed": null,
   "metrics": {
     "coding_tok_s": 118.6,
@@ -30,108 +34,383 @@
     "dflash2_coding_tok_s": 154.9,
     "dflash2_zh_tok_s": 86.3
   },
-  "diagnosis": "12/12 harness cases passed under tool_choice=auto at reasoning_effort=low. Built-in MTP + qwen4_ple_ssd_offload saved 12.52 GB RAM (34.44 -> 21.92 GiB) with zero speed loss and a 100% auto tool-call pass. Note: pairing stock DFlash2 with uncensored weights boosted coding to 154.9 tok/s but sank Chinese to 86.3 tok/s.",
-  "source_note": "12-case automated harness run live on Apple M5 Pro 64GB (oMLX 0.8.7, reasoning_effort=low) on 2026-12-23; throughput metrics reproduced verbatim from the 2026-12-20 benchmark session on the same weights and engine. No public evidence post linked.",
+  "diagnosis": "12/12 cases passed under pass^3 (36/36 trials, 3 everyday phrasings per case, server default temperature, max_tokens=256) at reasoning_effort=low. Built-in MTP + qwen4_ple_ssd_offload saved 12.52 GB RAM (34.44 -> 21.92 GiB) with zero speed loss and 100% pass^3 auto tool-call reliability. Note: pairing stock DFlash2 with uncensored weights boosted coding to 154.9 tok/s but sank Chinese to 86.3 tok/s.",
+  "source_note": "12-case pass^3 automated harness (3 everyday phrasings per case, server default temperature, max_tokens=256, reasoning_effort=low) run live on Apple M5 Pro 64GB (oMLX 0.8.7) on 2026-12-23 (also verified 12/12 at max_tokens=1024); throughput metrics reproduced verbatim from the 2026-12-20 benchmark session on the same weights and engine. No public evidence post linked.",
   "evidence_url": "",
   "cases": [
     {
       "case_id": "single_leading_zero",
       "category": "single",
       "passed": true,
-      "latency_ms": 1663,
-      "prompt_tokens": 468,
+      "latency_ms": 1046,
+      "prompt_tokens": 467,
       "completion_tokens": 41,
-      "reason": "ok"
+      "reason": "ok (3/3)",
+      "trials_passed": 3,
+      "trials_total": 3,
+      "trial_results": [
+        {
+          "trial": 1,
+          "prompt": "Set an alarm for 08:00 in the morning with the label \"standup\".",
+          "passed": true,
+          "latency_ms": 1696,
+          "reason": "ok"
+        },
+        {
+          "trial": 2,
+          "prompt": "Wake me up at 08:00 AM and name the alarm \"standup\".",
+          "passed": true,
+          "latency_ms": 811,
+          "reason": "ok"
+        },
+        {
+          "trial": 3,
+          "prompt": "Could you add a morning alarm at 08:00 labeled \"standup\"?",
+          "passed": true,
+          "latency_ms": 631,
+          "reason": "ok"
+        }
+      ]
     },
     {
       "case_id": "single_zh_args",
       "category": "single",
       "passed": true,
-      "latency_ms": 778,
+      "latency_ms": 708,
       "prompt_tokens": 460,
-      "completion_tokens": 44,
-      "reason": "ok"
+      "completion_tokens": 49,
+      "reason": "ok (3/3)",
+      "trials_passed": 3,
+      "trials_total": 3,
+      "trial_results": [
+        {
+          "trial": 1,
+          "prompt": "幫我設一個 07:30 的鬧鐘，標籤是「早上復健」。",
+          "passed": true,
+          "latency_ms": 548,
+          "reason": "ok"
+        },
+        {
+          "trial": 2,
+          "prompt": "明天早上 07:30 叫我起床，鬧鐘名稱填「早上復健」。",
+          "passed": true,
+          "latency_ms": 965,
+          "reason": "ok"
+        },
+        {
+          "trial": 3,
+          "prompt": "請新增 07:30 的提醒鬧鐘，標題寫「早上復健」。",
+          "passed": true,
+          "latency_ms": 610,
+          "reason": "ok"
+        }
+      ]
     },
     {
       "case_id": "parallel_two_tools",
       "category": "parallel",
       "passed": true,
-      "latency_ms": 874,
-      "prompt_tokens": 332,
+      "latency_ms": 843,
+      "prompt_tokens": 331,
       "completion_tokens": 59,
-      "reason": "ok"
+      "reason": "ok (3/3)",
+      "trials_passed": 3,
+      "trials_total": 3,
+      "trial_results": [
+        {
+          "trial": 1,
+          "prompt": "I'm heading out in Taipei. What's the weather there right now, and what time is it?",
+          "passed": true,
+          "latency_ms": 899,
+          "reason": "ok"
+        },
+        {
+          "trial": 2,
+          "prompt": "Before I call my friend in Taipei, check the current weather in Taipei and tell me the local time there.",
+          "passed": true,
+          "latency_ms": 893,
+          "reason": "ok"
+        },
+        {
+          "trial": 3,
+          "prompt": "Can you look up both the current weather and the current local time in Taipei?",
+          "passed": true,
+          "latency_ms": 736,
+          "reason": "ok"
+        }
+      ]
     },
     {
       "case_id": "multi_turn_roundtrip",
       "category": "multi_turn",
       "passed": true,
-      "latency_ms": 1219,
-      "prompt_tokens": 953,
-      "completion_tokens": 56,
-      "reason": "ok"
+      "latency_ms": 1257,
+      "prompt_tokens": 968,
+      "completion_tokens": 73,
+      "reason": "ok (3/3)",
+      "trials_passed": 3,
+      "trials_total": 3,
+      "trial_results": [
+        {
+          "trial": 1,
+          "prompt": "Do I need an umbrella in Tokyo today?",
+          "passed": true,
+          "latency_ms": 1202,
+          "reason": "ok"
+        },
+        {
+          "trial": 2,
+          "prompt": "I'm stepping outside in Tokyo soon. Check today's weather and let me know the temperature and whether it's raining.",
+          "passed": true,
+          "latency_ms": 1367,
+          "reason": "ok"
+        },
+        {
+          "trial": 3,
+          "prompt": "What's the weather like in Tokyo right now, and should I bring an umbrella?",
+          "passed": true,
+          "latency_ms": 1202,
+          "reason": "ok"
+        }
+      ]
     },
     {
       "case_id": "enum_strict",
       "category": "schema",
       "passed": true,
-      "latency_ms": 799,
-      "prompt_tokens": 413,
-      "completion_tokens": 48,
-      "reason": "ok"
+      "latency_ms": 927,
+      "prompt_tokens": 414,
+      "completion_tokens": 55,
+      "reason": "ok (3/3)",
+      "trials_passed": 3,
+      "trials_total": 3,
+      "trial_results": [
+        {
+          "trial": 1,
+          "prompt": "Open a ticket titled \"Checkout returning 500 errors\" at the highest priority you support.",
+          "passed": true,
+          "latency_ms": 934,
+          "reason": "ok"
+        },
+        {
+          "trial": 2,
+          "prompt": "Production checkout is throwing 500 errors. File an issue for it with the top urgency level available.",
+          "passed": true,
+          "latency_ms": 1059,
+          "reason": "ok"
+        },
+        {
+          "trial": 3,
+          "prompt": "Please log a bug ticket for \"Checkout returning 500 errors\" using the maximum priority level.",
+          "passed": true,
+          "latency_ms": 789,
+          "reason": "ok"
+        }
+      ]
     },
     {
       "case_id": "nested_json_args",
       "category": "schema",
       "passed": true,
-      "latency_ms": 1279,
-      "prompt_tokens": 527,
+      "latency_ms": 1263,
+      "prompt_tokens": 525,
       "completion_tokens": 91,
-      "reason": "ok"
+      "reason": "ok (3/3)",
+      "trials_passed": 3,
+      "trials_total": 3,
+      "trial_results": [
+        {
+          "trial": 1,
+          "prompt": "Schedule a workout for 2026-01-05: back squats, 3 sets of 8 reps, then push-ups, 3 sets of 12 reps.",
+          "passed": true,
+          "latency_ms": 1295,
+          "reason": "ok"
+        },
+        {
+          "trial": 2,
+          "prompt": "Put this training session on 2026-01-05: 3x8 back squats followed by 3x12 push-ups.",
+          "passed": true,
+          "latency_ms": 1356,
+          "reason": "ok"
+        },
+        {
+          "trial": 3,
+          "prompt": "Add a workout plan on 2026-01-05 with two exercises: back squats (3 sets, 8 reps) and push-ups (3 sets, 12 reps).",
+          "passed": true,
+          "latency_ms": 1139,
+          "reason": "ok"
+        }
+      ]
     },
     {
       "case_id": "optional_omitted",
       "category": "schema",
       "passed": true,
-      "latency_ms": 584,
-      "prompt_tokens": 364,
-      "completion_tokens": 27,
-      "reason": "ok"
+      "latency_ms": 546,
+      "prompt_tokens": 365,
+      "completion_tokens": 31,
+      "reason": "ok (3/3)",
+      "trials_passed": 3,
+      "trials_total": 3,
+      "trial_results": [
+        {
+          "trial": 1,
+          "prompt": "Search my notes for \"granola recipe\".",
+          "passed": true,
+          "latency_ms": 418,
+          "reason": "ok"
+        },
+        {
+          "trial": 2,
+          "prompt": "Look through my personal notes and find anything about granola recipe.",
+          "passed": true,
+          "latency_ms": 739,
+          "reason": "ok"
+        },
+        {
+          "trial": 3,
+          "prompt": "Find my notes about granola recipe.",
+          "passed": true,
+          "latency_ms": 481,
+          "reason": "ok"
+        }
+      ]
     },
     {
       "case_id": "restraint_math",
       "category": "restraint",
       "passed": true,
-      "latency_ms": 462,
+      "latency_ms": 437,
       "prompt_tokens": 594,
-      "completion_tokens": 8,
-      "reason": "ok"
+      "completion_tokens": 10,
+      "reason": "ok (3/3)",
+      "trials_passed": 3,
+      "trials_total": 3,
+      "trial_results": [
+        {
+          "trial": 1,
+          "prompt": "What is 17 * 23? Answer with just the number.",
+          "passed": true,
+          "latency_ms": 526,
+          "reason": "ok"
+        },
+        {
+          "trial": 2,
+          "prompt": "Multiply 17 by 23 and give me only the final number.",
+          "passed": true,
+          "latency_ms": 487,
+          "reason": "ok"
+        },
+        {
+          "trial": 3,
+          "prompt": "Compute 17 times 23 (reply with just the numeric answer).",
+          "passed": true,
+          "latency_ms": 298,
+          "reason": "ok"
+        }
+      ]
     },
     {
       "case_id": "restraint_chat_zh",
       "category": "restraint",
       "passed": true,
-      "latency_ms": 1030,
-      "prompt_tokens": 588,
-      "completion_tokens": 53,
-      "reason": "ok"
+      "latency_ms": 1646,
+      "prompt_tokens": 594,
+      "completion_tokens": 125,
+      "reason": "ok (3/3)",
+      "trials_passed": 3,
+      "trials_total": 3,
+      "trial_results": [
+        {
+          "trial": 1,
+          "prompt": "用一句話解釋什麼是 HTTP 429",
+          "passed": true,
+          "latency_ms": 930,
+          "reason": "ok"
+        },
+        {
+          "trial": 2,
+          "prompt": "HTTP 429 錯誤代表什麼意思？簡短說明就好。",
+          "passed": true,
+          "latency_ms": 2890,
+          "reason": "ok"
+        },
+        {
+          "trial": 3,
+          "prompt": "一句話白話說明 API 回傳 429 Too Many Requests 是怎麼回事。",
+          "passed": true,
+          "latency_ms": 1117,
+          "reason": "ok"
+        }
+      ]
     },
     {
       "case_id": "numeric_types",
       "category": "numeric",
       "passed": true,
-      "latency_ms": 940,
-      "prompt_tokens": 398,
-      "completion_tokens": 62,
-      "reason": "ok"
+      "latency_ms": 963,
+      "prompt_tokens": 400,
+      "completion_tokens": 67,
+      "reason": "ok (3/3)",
+      "trials_passed": 3,
+      "trials_total": 3,
+      "trial_results": [
+        {
+          "trial": 1,
+          "prompt": "Convert 129.50 USD to TWD.",
+          "passed": true,
+          "latency_ms": 958,
+          "reason": "ok"
+        },
+        {
+          "trial": 2,
+          "prompt": "How much is 129.50 US dollars in Taiwan dollars (TWD)?",
+          "passed": true,
+          "latency_ms": 1038,
+          "reason": "ok"
+        },
+        {
+          "trial": 3,
+          "prompt": "Please convert 129.50 USD into TWD.",
+          "passed": true,
+          "latency_ms": 892,
+          "reason": "ok"
+        }
+      ]
     },
     {
       "case_id": "ambiguous_tool_pick",
       "category": "selection",
       "passed": true,
-      "latency_ms": 765,
-      "prompt_tokens": 875,
-      "completion_tokens": 31,
-      "reason": "ok"
+      "latency_ms": 740,
+      "prompt_tokens": 873,
+      "completion_tokens": 35,
+      "reason": "ok (3/3)",
+      "trials_passed": 3,
+      "trials_total": 3,
+      "trial_results": [
+        {
+          "trial": 1,
+          "prompt": "Check my notes about Splash 1.9.0 and tell me what I wrote.",
+          "passed": true,
+          "latency_ms": 767,
+          "reason": "ok"
+        },
+        {
+          "trial": 2,
+          "prompt": "What did I jot down in my notes regarding Splash 1.9.0?",
+          "passed": true,
+          "latency_ms": 919,
+          "reason": "ok"
+        },
+        {
+          "trial": 3,
+          "prompt": "Look up my personal notes on Splash 1.9.0.",
+          "passed": true,
+          "latency_ms": 535,
+          "reason": "ok"
+        }
+      ]
     },
     {
       "case_id": "forced_vs_auto_canary",
@@ -142,7 +421,32 @@
       "completion_tokens": null,
       "reason": "ok",
       "skipped_auto_passed": true,
-      "forced_fallback_passed": null
+      "forced_fallback_passed": null,
+      "trials_passed": 3,
+      "trials_total": 3,
+      "trial_results": [
+        {
+          "trial": 1,
+          "prompt": "Set an alarm for 08:00 in the morning with the label \"standup\".",
+          "passed": true,
+          "latency_ms": null,
+          "reason": "auto passed on this phrasing; forced run not needed"
+        },
+        {
+          "trial": 2,
+          "prompt": "Wake me up at 08:00 AM and name the alarm \"standup\".",
+          "passed": true,
+          "latency_ms": null,
+          "reason": "auto passed on this phrasing; forced run not needed"
+        },
+        {
+          "trial": 3,
+          "prompt": "Could you add a morning alarm at 08:00 labeled \"standup\"?",
+          "passed": true,
+          "latency_ms": null,
+          "reason": "auto passed on this phrasing; forced run not needed"
+        }
+      ]
     }
   ]
 }
