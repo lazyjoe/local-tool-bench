@@ -116,7 +116,7 @@ h1 { font: 700 52px/.95 var(--cond); letter-spacing: -.01em; }
 .sp1 .n { font: 700 21px/1.2 var(--cond); }
 .trk { height: 12px; background: var(--sf); }
 .trk i { display: block; height: 100%; background: var(--ink); }
-.pb { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; align-items: center; justify-content: start; }
+.pb { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 1px 10px; align-items: center; justify-content: start; }
 .pb .pips i { flex: 1 1 0; height: 16px; background: var(--ok); }
 .pb .pips .off { background: repeating-linear-gradient(135deg, var(--bad) 0 2px, transparent 2px 5px); border: 1.5px solid var(--bad); }
 .pw { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 5px; min-width: 0; }
@@ -124,6 +124,23 @@ h1 { font: 700 52px/.95 var(--cond); letter-spacing: -.01em; }
 .vd-fail { padding: 1px 7px; background: var(--bad); color: var(--on-bad); }
 .vd-partial { color: var(--part); }
 .pc { font-size: 13px; color: var(--ink2); white-space: nowrap; }
+/* Protocol micro-tags span the whole probes cell under the verdict, so the row keeps its height. */
+.tag { grid-column: 1 / -1; min-width: 0; max-width: 100%; font-size: 11px; line-height: 1.25; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tag-t { color: var(--ink2); font-weight: 600; }
+.trl { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--mut); }
+/* Per-phrasing results of a pass^k case (report pages): open when the case failed, one line when it passed. */
+.trials { margin-top: 6px; max-width: 100%; min-width: 0; font-size: 13px; }
+.trials summary { color: var(--ink2); }
+.trials summary:hover { color: var(--ink); }
+.trials ol { margin-top: 6px; display: grid; gap: 6px; }
+.trials li { padding: 5px 10px; border-left: 2px solid var(--ln2); line-height: 1.45; color: var(--ink2); overflow-wrap: anywhere; min-width: 0; }
+.trials li.ok { border-left-color: var(--ok); }
+.trials li.bad { border-left-color: var(--bad); }
+.trials li > b { color: var(--ink); }
+.trials .tl { color: var(--mut); font-variant-numeric: tabular-nums; }
+.trials .phr { display: block; }
+.trials .why { display: block; color: var(--bad); }
+.trials pre.raw { margin-top: 6px; }
 .cn .n { font: 600 18px/1.2 var(--cond); }
 .row .cn small { display: none; }
 [data-fit] { display: block; font-size: 12px; font-weight: 600; color: var(--fit); }
@@ -336,6 +353,9 @@ pre.raw { background: var(--sf); border: 1px solid var(--ln); padding: 10px 12px
   .tbl td[data-label]::before { content: attr(data-label); font-size: 11px; line-height: 1.5; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--mut); padding-top: 3px; overflow-wrap: anywhere; min-width: 0; }
   .tbl td.cell-raw { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .tbl td.cell-raw::before { margin-bottom: 6px; }
+  /* Stacked cells: the phrasing tally sits under the verdict badge, the phrasing list spans the card. */
+  .tbl td .trl { grid-column: 2; }
+  .tbl td .trials { grid-column: 1 / -1; margin-top: 10px; }
   .tbl .col-key { display: none; }
   .pager { flex-direction: column; }
   .rep h1 { overflow-wrap: anywhere; }

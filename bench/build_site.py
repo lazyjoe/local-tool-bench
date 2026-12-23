@@ -58,9 +58,16 @@ THEME_KEY = "ltb-theme"
 VERDICT_RANK = {"PASS": 0, "PARTIAL": 1, "FAIL": 2}
 VARIANT_TYPES = ("linear-ablation", "lora-abliterated", "stock-uncensored", "stock")
 PLATFORMS = ("apple-silicon", "cuda", "rocm")
-MEASUREMENT_MODES = ("manual-verified-probe", "12case-harness")
+#: ``measurement_mode`` values: hand-run probes, the v1 one-prompt harness and the pass^k harness.
+HAND_RUN_MODE = "manual-verified-probe"
+HARNESS_MODE = "12case-harness"
+PASS_POW_K_MODE = "12case-pass-pow-k"
+MEASUREMENT_MODES = (HAND_RUN_MODE, HARNESS_MODE, PASS_POW_K_MODE)
+SERVER_TEMPERATURE = "default"
+#: Micro-tags under a row's pass count, one per protocol a record was measured with.
+LEGACY_PROTOCOL_TAG = "1-prompt · temp=0"
 
-# Top-level schema keys, in order.  ``measurement_mode`` is optional.
+# Top-level schema keys, in order.  ``measurement_mode`` and the four protocol fields are optional.
 SCHEMA_KEYS = (
     "schema_version", "slug", "tested_at", "model_id", "display_name",
     "variant_type", "engine", "quant", "draft_model", "hardware", "platform",
@@ -74,7 +81,8 @@ STRING_FIELDS = (
     "verdict", "diagnosis", "source_note", "evidence_url",
 )
 CASE_KEYS = ("case_id", "category", "passed", "reason")
-CASE_OPTIONAL_INTS = ("latency_ms", "prompt_tokens", "completion_tokens")
+CASE_OPTIONAL_INTS = ("latency_ms", "prompt_tokens", "completion_tokens", "trials_passed", "trials_total")
+TRIAL_KEYS = ("trial", "prompt", "passed", "reason")
 # Optional top-level fields, both absent unless measured: ``repeat_runs`` is how many
 # consecutive harness runs gave identical case outcomes, ``chat_template_sha256`` the SHA-256
 # (full, or its leading hex) of the GGUF ``tokenizer.chat_template``.
@@ -302,6 +310,31 @@ def validate_result(rec: Any, path: str = "<record>") -> None:
         raise SchemaError("%s: field 'chat_template_sha256' must be 8 to 64 lower-case hex characters or null, got %r"
                           % (path, template_sha))
 
+    # Protocol fields (optional: a record without them is a v1 one-prompt run).  A pass^k
+    # record must say so in both places, so a row is never tagged with a protocol it did not run.
+    trials_per_case = rec.get("trials_per_case")
+    if trials_per_case is not None and not (_is_int(trials_per_case) and trials_per_case >= 1):
+        raise SchemaError("%s: field 'trials_per_case' must be a positive integer or absent, got %r"
+                          % (path, trials_per_case))
+    mode = rec.get("measurement_mode")
+    if trials_per_case is not None and trials_per_case > 1 and mode != PASS_POW_K_MODE:
+        raise SchemaError("%s: field 'measurement_mode' must be %r when trials_per_case is %d, got %r"
+                          % (path, PASS_POW_K_MODE, trials_per_case, mode))
+    if mode == PASS_POW_K_MODE and not (_is_int(trials_per_case) and trials_per_case >= 2):
+        raise SchemaError("%s: field 'trials_per_case' must be an integer of at least 2 when measurement_mode is %r, got %r"
+                          % (path, PASS_POW_K_MODE, trials_per_case))
+    temperature_mode = rec.get("temperature_mode")
+    if temperature_mode is not None and not (
+            temperature_mode == SERVER_TEMPERATURE
+            or (_is_finite_number(temperature_mode) and temperature_mode >= 0)):
+        raise SchemaError("%s: field 'temperature_mode' must be %r or a non-negative number or absent, got %r"
+                          % (path, SERVER_TEMPERATURE, temperature_mode))
+    for key in ("pass_pow_k_rate", "single_trial_pass_rate"):
+        value = rec.get(key)
+        if value is not None and not (_is_finite_number(value) and 0 <= value <= 100):
+            raise SchemaError("%s: field '%s' must be a number between 0 and 100 or absent, got %r"
+                              % (path, key, value))
+
     metrics = rec["metrics"]
     if not isinstance(metrics, dict):
         raise SchemaError("%s: field 'metrics' must be an object" % path)
@@ -336,6 +369,72 @@ def validate_result(rec: Any, path: str = "<record>") -> None:
         preview = case.get("raw_content_preview")
         if preview is not None and not isinstance(preview, str):
             raise SchemaError("%s: 'raw_content_preview' must be a string" % label)
+        _validate_trials(case, label, trials_per_case)
+
+
+def _validate_trials(case: Dict[str, Any], label: str, trials_per_case: Optional[int]) -> None:
+    """The pass^k part of a case record: the trial tally and the per-phrasing results.
+
+    Both must agree with each other and with ``passed``: a case passes exactly
+    when every trial passed.  Under a pass^k record every case but the canary
+    owes ``trials_per_case`` trials (the canary replays one phrasing or none).
+    """
+    trials_passed, trials_total = case.get("trials_passed"), case.get("trials_total")
+    if trials_passed is None and trials_total is None:
+        if trials_per_case is not None and trials_per_case > 1 and case["category"] != "canary":
+            raise SchemaError("%s: 'trials_passed' and 'trials_total' are required in a %s record"
+                              % (label, PASS_POW_K_MODE))
+        return
+    for key, value in (("trials_passed", trials_passed), ("trials_total", trials_total)):
+        if not (_is_int(value) and value >= 0):
+            raise SchemaError("%s: '%s' must be a non-negative integer (both trial counts appear together), got %r"
+                              % (label, key, value))
+    if trials_passed > trials_total:
+        raise SchemaError("%s: trials_passed (%d) exceeds trials_total (%d)" % (label, trials_passed, trials_total))
+    if (trials_passed == trials_total) is not case["passed"]:
+        raise SchemaError("%s: 'passed' must be true exactly when trials_passed equals trials_total "
+                          "(strict pass^k), got passed=%r with %d of %d trials"
+                          % (label, case["passed"], trials_passed, trials_total))
+    if case["category"] != "canary":
+        if trials_per_case is not None and trials_per_case > 1 and trials_total != trials_per_case:
+            raise SchemaError("%s: 'trials_total' must equal trials_per_case (%d) outside the canary, got %d"
+                              % (label, trials_per_case, trials_total))
+    elif trials_per_case is not None and trials_per_case > 1 and trials_total not in (1, trials_per_case):
+        # The canary either replays one failed phrasing under required or mirrors case 1's phrasings.
+        raise SchemaError("%s: the canary of a pass^k record has trials_total 1 (one forced replay) or %d "
+                          "(mirrors case 1), got %d" % (label, trials_per_case, trials_total))
+    results = case.get("trial_results")
+    if results is None:
+        if trials_total:
+            raise SchemaError("%s: 'trial_results' is required when trials were counted" % label)
+        return
+    if not isinstance(results, list):
+        raise SchemaError("%s: 'trial_results' must be a list" % label)
+    for index, trial in enumerate(results):
+        trial_label = "%s: trial_results[%d]" % (label, index)
+        if not isinstance(trial, dict):
+            raise SchemaError("%s must be an object" % trial_label)
+        for key in TRIAL_KEYS:
+            if key not in trial:
+                raise SchemaError("%s: missing required key '%s'" % (trial_label, key))
+        if not (_is_int(trial["trial"]) and trial["trial"] >= 1):
+            raise SchemaError("%s: 'trial' must be a positive integer" % trial_label)
+        if not isinstance(trial["prompt"], str) or not trial["prompt"].strip():
+            raise SchemaError("%s: 'prompt' must be a non-empty string" % trial_label)
+        if not isinstance(trial["passed"], bool):
+            raise SchemaError("%s: 'passed' must be a boolean" % trial_label)
+        if not isinstance(trial["reason"], str):
+            raise SchemaError("%s: 'reason' must be a string" % trial_label)
+        if trial.get("latency_ms") is not None and not _is_int(trial["latency_ms"]):
+            raise SchemaError("%s: 'latency_ms' must be an integer or null" % trial_label)
+        if trial.get("raw_content_preview") is not None and not isinstance(trial["raw_content_preview"], str):
+            raise SchemaError("%s: 'raw_content_preview' must be a string" % trial_label)
+    if sum(1 for trial in results if trial["passed"]) != trials_passed:
+        raise SchemaError("%s: %d passed entries in trial_results but trials_passed is %d"
+                          % (label, sum(1 for trial in results if trial["passed"]), trials_passed))
+    if len(results) > trials_total:
+        raise SchemaError("%s: %d entries in trial_results exceed trials_total (%d)"
+                          % (label, len(results), trials_total))
 
 
 def _hmean(rec: Dict[str, Any]) -> float:
@@ -586,7 +685,7 @@ def _quant_base(quant: str) -> str:
     """The language-model quant behind a quant string: everything before a parenthetical or
     a ``+``-joined add-on such as the mmproj vision projector.  "Q4_K_M + mmproj-BF16" and
     "Q4_K_M (language-only probe; ...)" are both ``Q4_K_M``."""
-    return re.split(r"\s*[+(]", quant, 1)[0].strip() or quant
+    return re.split(r"\s*[+(]", quant, maxsplit=1)[0].strip() or quant
 
 
 def _publisher(model_id: str) -> str:
@@ -671,19 +770,28 @@ def _mode_counts(records: Sequence[Dict[str, Any]]) -> Dict[str, int]:
 
 
 def _mode_text(rec: Dict[str, Any]) -> str:
-    if rec.get("measurement_mode") == "12case-harness":
+    if rec.get("measurement_mode") == HARNESS_MODE:
         return "12-case harness"
+    if rec.get("measurement_mode") == PASS_POW_K_MODE:
+        return "pass^%d" % probe_protocol(rec)[0]
     return "%s run by hand" % fmt(rec["total_cases"])
 
 
 def _probes_text(records: Sequence[Dict[str, Any]]) -> str:
-    harness = sum(1 for rec in records if rec.get("measurement_mode") == "12case-harness")
-    hand = len(records) - harness
+    """How the records were probed, e.g. ``3 by pass^3, 3 by 12-case harness``.
+
+    Groups that differ only in temperature (``1-prompt · temp=0`` next to
+    ``1-prompt · temp=0.7``, two pass^k temperatures) say so.
+    """
+    groups = _tag_counts(records)
+    kinds = [tag.split(" ·")[0] for tag, _count in groups]
     parts = []
-    if harness:
-        parts.append("%d by 12-case harness" % harness)
-    if hand:
-        parts.append("%d run by hand" % hand)
+    for index, (tag, count) in enumerate(groups):
+        kind = kinds[index]
+        label = {"1-prompt": "12-case harness", "hand-run": "hand-run"}.get(kind, kind)
+        if kinds.count(kind) > 1:
+            label += " (%s)" % tag.split(" · ")[1]
+        parts.append("%d by %s" % (count, label))
     return ", ".join(parts) or "none"
 
 
@@ -705,21 +813,234 @@ def tagline(records: Sequence[Dict[str, Any]]) -> str:
 
 
 def _all_harness(records: Sequence[Dict[str, Any]]) -> bool:
-    return bool(records) and all(rec.get("measurement_mode") == "12case-harness" for rec in records)
+    """True when every record was written by the harness (all 12 cases, either protocol)."""
+    return bool(records) and all(_is_harness_record(rec) for rec in records)
+
+
+# ---------------------------------------------------------------------------
+# Probe protocols: pass^k (k phrasings per case, server default temperature)
+# versus the v1 one-prompt temperature=0 harness
+# ---------------------------------------------------------------------------
+
+
+def probe_protocol(rec: Dict[str, Any]) -> Tuple[int, Any]:
+    """(trials per case, temperature mode) a record was measured with.
+
+    Both come from the record.  A harness record without them was written by
+    the v1 harness, which sent one prompt per case at ``temperature=0``.
+    """
+    trials = rec.get("trials_per_case")
+    temperature = rec.get("temperature_mode")
+    if not (_is_int(trials) and trials >= 1):
+        trials = 1
+    if temperature is None:
+        temperature = 0.0
+    return trials, temperature
+
+
+def temperature_text(temperature: Any) -> str:
+    """``default``, ``0`` or ``0.7``: how a temperature mode is spelled."""
+    return str(temperature) if isinstance(temperature, str) else _g(temperature)
+
+
+def _is_harness_record(rec: Dict[str, Any]) -> bool:
+    """True for a record the harness wrote under either protocol.
+
+    A record that names a harness ``measurement_mode`` or carries a protocol
+    field says how it was measured; anything else was not written by the
+    harness as far as this site can tell, whatever its case count.
+    """
+    return (rec.get("measurement_mode") in (HARNESS_MODE, PASS_POW_K_MODE)
+            or "trials_per_case" in rec or "temperature_mode" in rec)
+
+
+def protocol_tag(rec: Dict[str, Any]) -> str:
+    """Micro-tag under a row's pass count: ``pass^3 · temp=default`` or ``1-prompt · temp=0``.
+
+    Only a harness record gets a protocol; anything else is ``hand-run``.
+    """
+    if not _is_harness_record(rec):
+        return "hand-run"
+    trials, temperature = probe_protocol(rec)
+    return "%s · temp=%s" % ("pass^%d" % trials if trials > 1 else "1-prompt", temperature_text(temperature))
+
+
+def phrasing_count(rec: Dict[str, Any]) -> int:
+    """How many distinct phrasings a case of this record was asked.
+
+    Counted over the first non-canary case that lists its trials; ``k`` when
+    the record does not list them.
+    """
+    trials, _temperature = probe_protocol(rec)
+    for case in rec.get("cases", []):
+        if case.get("category") == "canary":
+            continue
+        prompts = {trial.get("prompt") for trial in case.get("trial_results") or [] if isinstance(trial, dict)}
+        if prompts:
+            return len(prompts)
+    return max(trials, 1)
+
+
+def protocol_text(rec: Dict[str, Any]) -> str:
+    """The Protocol row of a report: how the probes were put to the model."""
+    if not _is_harness_record(rec):
+        return "Hand-run probes, not the harness"
+    trials, temperature = probe_protocol(rec)
+    if isinstance(temperature, str):
+        temp = "server default temperature"
+    else:
+        temp = "temperature=%s" % temperature_text(temperature)
+    if trials > 1:
+        phrasings = phrasing_count(rec)
+        if phrasings == trials:
+            asked = "%d phrasings per case" % phrasings
+        else:  # --trials past the phrasing count: the phrasings cycle
+            asked = "%d trials per case over %d phrasings" % (trials, phrasings)
+        return "pass^%d (%s, %s): a case passes only when all %d pass" % (trials, asked, temp, trials)
+    return "1-prompt %s(%s)" % ("deterministic " if temp == "temperature=0" else "", temp)
+
+
+def _tag_kind(tag: str) -> str:
+    """``pass^3`` for a pass^k tag; the tag itself otherwise (``1-prompt · temp=0``, ``hand-run``)."""
+    kind = tag.split(" ·")[0]
+    return kind if kind.startswith("pass^") else tag
+
+
+def _tag_description(tag: str) -> str:
+    """What a protocol tag means, spelled out for prose."""
+    kind, _separator, temp = tag.partition(" · temp=")
+    temperature = "the server's default temperature" if temp == SERVER_TEMPERATURE else "temperature=%s" % temp
+    if kind.startswith("pass^"):
+        return "%s everyday phrasings per case at %s, a case passing only when all pass" % (kind[5:], temperature)
+    if kind == "1-prompt":
+        return "one fixed prompt per case at %s" % temperature
+    return "probes run by hand"
+
+
+def _temperature_rank(temperature: str) -> Tuple[int, float]:
+    """Sort key for the temperature part of a tag: the server default first, then numbers ascending."""
+    try:
+        return (1, float(temperature))
+    except ValueError:
+        return (0 if temperature == SERVER_TEMPERATURE else 2, 0.0)
+
+
+def _tag_counts(records: Sequence[Dict[str, Any]]) -> List[Tuple[str, int]]:
+    """(protocol tag, records) in display order: pass^k by k, one-prompt, then hand-run.
+
+    Inside a kind the server default temperature comes first and the others ascending.
+    """
+    counts: Dict[str, int] = {}
+    for rec in records:
+        tag = protocol_tag(rec)
+        counts[tag] = counts.get(tag, 0) + 1
+
+    def rank(tag: str) -> Tuple[int, int, Tuple[int, float], str]:
+        kind, _separator, temperature = tag.partition(" · temp=")
+        if kind.startswith("pass^"):
+            return (0, int(kind[5:]), _temperature_rank(temperature), tag)
+        return (1 if kind == "1-prompt" else 2, 0, _temperature_rank(temperature), tag)
+
+    return sorted(counts.items(), key=lambda item: rank(item[0]))
+
+
+def _join_and(parts: Sequence[str]) -> str:
+    """``a and b`` for two items, ``a, b and c`` for more."""
+    if len(parts) <= 2:
+        return " and ".join(parts)
+    return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def trial_tally(rec: Dict[str, Any]) -> Tuple[int, int]:
+    """(trials passed, trials owed) summed over a record's cases; (0, 0) for a one-prompt record."""
+    tallies = [(case.get("trials_passed"), case.get("trials_total")) for case in rec.get("cases", [])]
+    tallies = [(passed, total) for passed, total in tallies if _is_int(passed) and _is_int(total)]
+    return sum(passed for passed, _total in tallies), sum(total for _passed, total in tallies)
+
+
+def pass_pow_k_rate(rec: Dict[str, Any]) -> Optional[float]:
+    """The recorded pass^k rate, else the case rate (a case passes only when every trial does)."""
+    for key in ("pass_pow_k_rate", "auto_tool_pass_rate"):
+        value = rec.get(key)
+        if _is_finite_number(value):
+            return float(value)
+    return None
+
+
+def single_trial_rate(rec: Dict[str, Any]) -> Optional[float]:
+    """The recorded single-trial rate, else the share of the counted trials that passed."""
+    value = rec.get("single_trial_pass_rate")
+    if _is_finite_number(value):
+        return float(value)
+    passed, total = trial_tally(rec)
+    return round(100.0 * passed / total, 1) if total else None
+
+
+def trial_contrast(rec: Dict[str, Any]) -> Optional[str]:
+    """``35 of 36 trials passed (97.2%)`` when single trials did better than whole
+    cases, so a pass^k verdict is read next to what it hides; None otherwise."""
+    passed, total = trial_tally(rec)
+    powk, single = pass_pow_k_rate(rec), single_trial_rate(rec)
+    if total < 2 or powk is None or single is None or abs(single - powk) < 0.05:
+        return None
+    return "%s of %s trials passed (%s%%)" % (fmt(passed), fmt(total), fmt(single))
+
+
+def trial_tally_text(case: Dict[str, Any]) -> str:
+    """``3/3`` for a case with counted trials, empty for a one-prompt case record."""
+    passed, total = case.get("trials_passed"), case.get("trials_total")
+    if _is_int(passed) and _is_int(total) and total > 0:
+        return "%s/%s" % (fmt(passed), fmt(total))
+    return ""
+
+
+HAND_RUN_COMPARABILITY = (
+    "Records were probed with different case counts (12-case harness versus hand-run probes), so pass "
+    "counts are not directly comparable between rows. This is an initial investigation, not a "
+    "calibrated benchmark."
+)
 
 
 def comparability_text(records: Sequence[Dict[str, Any]]) -> str:
-    """How far pass counts may be compared, said honestly for whatever was measured."""
-    if _all_harness(records):
+    """How far pass counts may be compared, said honestly for whatever was measured.
+
+    One protocol for every record: directly comparable (and still not a speed
+    ranking).  Two harness protocols side by side (pass^k and the one-prompt
+    baseline): the same 12 cases, but a pass^k case has to pass on every
+    phrasing, so counts are compared within a protocol only.  Any hand-run
+    record: different case counts.
+    """
+    groups = _tag_counts(records)
+    if not records or any(tag == "hand-run" for tag, _count in groups):
+        return HAND_RUN_COMPARABILITY
+    if len(groups) == 1:
+        tag = groups[0][0]
+        if tag == LEGACY_PROTOCOL_TAG:
+            text = ("Every record was measured with the same 12-case harness, so probe pass counts are directly "
+                    "comparable between rows. Throughput comes from separate benchmark sessions")
+        else:
+            text = ("Every record was measured with the same 12 cases under %s (%s), so probe pass counts are directly "
+                    "comparable between rows. Throughput comes from separate benchmark sessions"
+                    % (_tag_kind(tag), _tag_description(tag)))
         unmeasured = sum(1 for rec in records if _coding(rec) is None)
-        text = ("Every record was measured with the same 12-case harness, so probe pass counts are directly "
-                "comparable between rows. Throughput comes from separate benchmark sessions")
         if unmeasured:
             text += " and %d of %d records have no measured coding tok/s" % (unmeasured, len(records))
         return text + ", so the order of the table is a reading aid and not a speed ranking."
-    return ("Records were probed with different case counts (12-case harness versus hand-run probes), so pass "
-            "counts are not directly comparable between rows. This is an initial investigation, not a "
-            "calibrated benchmark.")
+    kinds = [_tag_kind(tag) for tag, _count in groups]
+
+    def named(index):
+        # ``pass^3`` alone names the protocol unless the table holds it at more than one temperature.
+        tag, count = groups[index]
+        return "%s as %s (%s)" % (fmt(count), kinds[index] if kinds.count(kinds[index]) == 1 else tag, _tag_description(tag))
+
+    protocols = _join_and([named(index) for index in range(len(groups))])
+    text = ("Every record ran the same 12 cases under different protocols, %s, so pass counts are compared within a "
+            "protocol and not across." % protocols)
+    if any(kind.startswith("pass^") for kind in kinds) and any(kind.startswith("1-prompt") for kind in kinds):
+        text += " A pass^k case has to pass on every phrasing, a 1-prompt case once."
+    if LEGACY_PROTOCOL_TAG in dict(groups):
+        text += " Records kept on the earlier 1-prompt · temp=0 protocol are archived baselines."
+    return text + " This is an initial investigation, not a calibrated benchmark."
 
 
 def hero_copy(good: Dict[str, Any], bad: Dict[str, Any]) -> str:
@@ -728,6 +1049,9 @@ def hero_copy(good: Dict[str, Any], bad: Dict[str, Any]) -> str:
         same.append("same %s engine" % esc(bad["engine"]))
     same.append("same Mac" if bad["platform"] == "apple-silicon" else "same machine")
     first = ", ".join(same) + "."
+    if protocol_tag(good) != protocol_tag(bad):
+        first += " Probes ran as %s for the passing build and as %s for the failing one." % (
+            protocol_tag(good), protocol_tag(bad))
     missing, tool = _null_tool_cases(bad)
     if bad["passed_cases"] == 0 and missing:
         second = ('Under <code>tool_choice="auto"</code>, one build passed %s/%s probes while the other '
@@ -761,8 +1085,8 @@ def _variant_label(rec: Dict[str, Any], context: Optional[Dict[str, Any]] = None
 
 def fix_text(fix: Dict[str, Any], bad: Dict[str, Any]) -> str:
     """One line on the record that proved ``bad`` was repaired.  Only facts the two records
-    carry: its build name, its pass count, how many identical runs, and the chat template
-    SHA-256 when both records measured the same one."""
+    carry: its build name, its pass count, how many identical runs, the chat template
+    SHA-256 when both records measured the same one, and both protocols when they differ."""
     text = "%s passed %s/%s" % (_variant_label(fix, bad), fmt(fix["passed_cases"]), fmt(fix["total_cases"]))
     runs = fix.get("repeat_runs")
     if _is_int(runs) and runs > 1:
@@ -770,15 +1094,19 @@ def fix_text(fix: Dict[str, Any], bad: Dict[str, Any]) -> str:
     template_sha = fix.get("chat_template_sha256")
     if isinstance(template_sha, str) and template_sha and template_sha == bad.get("chat_template_sha256"):
         text += ", identical chat template SHA256 %s" % template_sha
+    if protocol_tag(fix) != protocol_tag(bad):
+        text += ", measured as %s against %s" % (protocol_tag(fix), protocol_tag(bad))
     return text
 
 
 def held_rows(good: Dict[str, Any], bad: Dict[str, Any],
               fix: Optional[Dict[str, Any]] = None) -> List[Tuple[str, str]]:
-    if good.get("measurement_mode") == bad.get("measurement_mode"):
+    if good.get("measurement_mode") == bad.get("measurement_mode") and protocol_tag(good) == protocol_tag(bad):
         probes = "%s for both builds" % _mode_text(good)
+    elif _mode_text(good) == _mode_text(bad):  # same kind of run, so the tags name what differs
+        probes = "%s for the passing build, %s for the failing one" % (protocol_tag(good), protocol_tag(bad))
     else:
-        probes = "%s, and %s" % (_mode_text(good), _mode_text(bad))
+        probes = "%s for the passing build, %s for the failing one" % (_mode_text(good), _mode_text(bad))
     runs = (good.get("repeat_runs"), bad.get("repeat_runs"))
     if _is_int(runs[0]) and runs[0] > 1 and runs[0] == runs[1]:
         probes += ", %d runs each" % runs[0]
@@ -878,8 +1206,9 @@ def plot_html(records: Sequence[Dict[str, Any]]) -> str:
     for rec in model["plotted"]:
         x, y = _coding(rec), _plot_y(rec)
         failed = rec["verdict"] == "FAIL"
-        tip = esc("%s: %s coding tok/s, %s of %s probes passed under tool_choice=auto"
-                  % (rec["display_name"], display(x), fmt(rec["passed_cases"]), fmt(rec["total_cases"])))
+        protocol = " (%s)" % protocol_tag(rec) if protocol_tag(rec) != LEGACY_PROTOCOL_TAG else ""
+        tip = esc("%s: %s coding tok/s, %s of %s probes passed under tool_choice=auto%s"
+                  % (rec["display_name"], display(x), fmt(rec["passed_cases"]), fmt(rec["total_cases"]), protocol))
         items.append('<span class="pt%s" data-slug="%s" style="--v:%s;top:%s" title="%s"></span>'
                      % (" no" if failed else "", esc(rec["slug"]), _g(x), "%.2f%%" % y, tip))
         if model["labels"]:
@@ -889,8 +1218,9 @@ def plot_html(records: Sequence[Dict[str, Any]]) -> str:
                             esc(short_name(rec)), display(x)))
     items.append('<p class="none"%s>No records to plot</p>' % ("" if model["plotted"] else ""))
     ticks = "".join('<span style="--v:%g">%s</span>' % (tick, tick) for tick in model["ticks"])
-    alt = "; ".join("%s: %s coding tok/s, %s of %s probes passed" % (
-        rec["display_name"], display(_coding(rec)), fmt(rec["passed_cases"]), fmt(rec["total_cases"]))
+    alt = "; ".join("%s: %s coding tok/s, %s of %s probes passed%s" % (
+        rec["display_name"], display(_coding(rec)), fmt(rec["passed_cases"]), fmt(rec["total_cases"]),
+        " (%s)" % protocol_tag(rec) if protocol_tag(rec) != LEGACY_PROTOCOL_TAG else "")
         for rec in model["plotted"])
     area_style = ' style="--line-v:%s"' % _g(line) if line is not None else ""
     # Records without a measured coding tok/s are left out rather than drawn at zero; say so.
@@ -967,6 +1297,18 @@ def _time(date: str) -> str:
     return esc(date)
 
 
+def protocol_footer_note(records: Sequence[Dict[str, Any]]) -> str:
+    """One footer sentence naming the protocols behind the rows and what each one asks of a model."""
+    tags = [tag for tag, _count in _tag_counts(records)]
+    if not tags:
+        return ""
+    if tags == [LEGACY_PROTOCOL_TAG]:
+        return " Protocol: every record was probed with one fixed prompt per case at temperature=0."
+    if len(tags) == 1 and tags[0] != "hand-run":
+        return " Protocol: %s (%s)." % (_tag_kind(tags[0]), _tag_description(tags[0]))
+    return " Protocols: " + "; ".join("%s (%s)" % (_tag_kind(tag), _tag_description(tag)) for tag in tags) + "."
+
+
 def _footer(root: str, records: Sequence[Dict[str, Any]]) -> str:
     data_as_of = max((rec["tested_at"] for rec in records), default="n/a")
     return "\n".join([
@@ -976,7 +1318,8 @@ def _footer(root: str, records: Sequence[Dict[str, Any]]) -> str:
         '<a href="' + root + 'robots.txt">robots.txt</a>'
         '<a href="' + root + 'sitemap.xml">sitemap.xml</a>'
         '<a href="' + root + 'index.html#methodology">Report a reproducible failure</a></p>',
-        "<p>Data as of " + _time(data_as_of) + ". " + esc(scope_note(records))
+        "<p>Data as of " + _time(data_as_of) + "." + esc(protocol_footer_note(records)) + " "
+        + esc(scope_note(records))
         + " Static site with no CDN and no tracking. To report a reproducible failure, rerun the probe"
           " command in the methodology and keep the JSON record it writes.</p>",
         "</div></footer>",
@@ -1006,7 +1349,8 @@ def cell(cls: str, label: str, inner: str) -> str:
 
 
 def _case_known_keys() -> set:
-    return set(CASE_KEYS) | set(CASE_OPTIONAL_INTS) | {"raw_content_preview", "note", "skipped_auto_passed"}
+    return (set(CASE_KEYS) | set(CASE_OPTIONAL_INTS)
+            | {"raw_content_preview", "note", "skipped_auto_passed", "trial_results"})
 
 
 def case_note(case: Dict[str, Any], with_tokens: bool = False) -> str:
@@ -1015,7 +1359,7 @@ def case_note(case: Dict[str, Any], with_tokens: bool = False) -> str:
     if case.get("note"):
         parts.append(esc(case["note"]))
     reason = case.get("reason")
-    if isinstance(reason, str) and reason and reason != "ok":
+    if isinstance(reason, str) and reason and reason != "ok" and not reason.startswith("ok ("):
         parts.append(esc(reason))
     if with_tokens:
         prompt, completion = case.get("prompt_tokens"), case.get("completion_tokens")
@@ -1028,11 +1372,25 @@ def case_note(case: Dict[str, Any], with_tokens: bool = False) -> str:
     return " ".join(parts)
 
 
+def _temperature_phrase(temperature: Any) -> str:
+    """``the server default temperature`` or ``temperature=0``."""
+    return "the server default temperature" if isinstance(temperature, str) else "temperature=%s" % temperature_text(temperature)
+
+
 def probe_note(rec: Dict[str, Any]) -> str:
     if not rec["cases"]:
         return ""
-    if rec.get("measurement_mode") == "12case-harness":
-        return "Full 12-case harness run, reasoning effort %s." % rec["reasoning_effort"]
+    effort = rec["reasoning_effort"]
+    if rec.get("measurement_mode") == PASS_POW_K_MODE:
+        trials, temperature = probe_protocol(rec)
+        return ("Full 12-case pass^%d run: %d everyday phrasings per case at %s, a case passing only when all "
+                "%d pass. Latency and token figures are per-trial means. Reasoning effort %s."
+                % (trials, trials, _temperature_phrase(temperature), trials, effort))
+    if rec.get("measurement_mode") == HARNESS_MODE:
+        if "trials_per_case" not in rec and "temperature_mode" not in rec:
+            return "Full 12-case harness run, reasoning effort %s." % effort  # a v1 record
+        return "Full 12-case harness run: 1 prompt per case at %s. Reasoning effort %s." % (
+            _temperature_phrase(probe_protocol(rec)[1]), effort)
     return ("Hand-run record. Only these %s probes were run, not the full 12-case harness."
             % fmt(rec["total_cases"]))
 
@@ -1045,7 +1403,15 @@ def probes_html(rec: Dict[str, Any]) -> str:
     items: List[str] = []
     for case in rec["cases"]:
         passed = bool(case.get("passed"))
-        note = "Forced run skipped because auto passed" if case.get("skipped_auto_passed") else case_note(case)
+        tally = trial_tally_text(case)
+        if case.get("skipped_auto_passed"):
+            note = "Forced run skipped because auto passed"
+            if tally:
+                note += " on %s of %s phrasings" % (fmt(case.get("trials_passed")), fmt(case.get("trials_total")))
+        else:
+            note = case_note(case)
+            if passed and tally:
+                note = ("%s %s" % (tally, note)).strip()
         latency = ""
         if _is_int(case.get("latency_ms")):
             width = 100.0 * case["latency_ms"] / slowest if slowest else 0.0
@@ -1056,6 +1422,42 @@ def probes_html(rec: Dict[str, Any]) -> str:
             "Pass" if passed else "Fail", brk(case["case_id"]), latency,
             ('<span class="note">%s</span>' % note) if note else ""))
     return '<ol class="probes">' + "".join(items) + "</ol>"
+
+
+def trials_html(case: Dict[str, Any]) -> str:
+    """The per-phrasing list of a pass^k case: which wording passed, which failed and why.
+
+    Open by default when the case failed, so the broken phrasing is visible
+    without a click; folded to one line while every phrasing passed.
+    """
+    results = case.get("trial_results")
+    if not isinstance(results, list) or not results:
+        return ""
+    items: List[str] = []
+    for trial in results:
+        if not isinstance(trial, dict):
+            continue
+        passed = bool(trial.get("passed"))
+        latency = trial.get("latency_ms")
+        items.append(
+            '<li class="%s"><b>Trial %s</b> %s%s<span class="phr">%s</span>%s%s</li>' % (
+                "ok" if passed else "bad", fmt(trial.get("trial")), "passed" if passed else "failed",
+                ' <span class="tl">%s ms</span>' % fmt(latency) if _is_int(latency) else "",
+                esc(trial.get("prompt")),
+                ('<span class="why">%s</span>' % esc(trial.get("reason"))) if not passed and trial.get("reason") else "",
+                ('<pre class="raw"><code>%s</code></pre>' % esc(trial["raw_content_preview"]))
+                if trial.get("raw_content_preview") else "",
+            ))
+    passed_count = sum(1 for trial in results if isinstance(trial, dict) and trial.get("passed"))
+    if case.get("skipped_auto_passed"):
+        summary = "Forced run skipped: auto passed on every phrasing"
+    elif case.get("category") == "canary":
+        summary = "Forced tool_choice=required replay of phrasing %s, the first that failed under auto: %s" % (
+            fmt(results[0].get("trial")), "passed" if passed_count else "failed")
+    else:
+        summary = "%s phrasings, %s passed" % (fmt(len(results)), fmt(passed_count))
+    return '<details class="trials"%s><summary>%s</summary><ol>%s</ol></details>' % (
+        "" if case.get("passed") else " open", esc(summary), "".join(items))
 
 
 def _raw_case(rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -1090,12 +1492,19 @@ def settings_html(rec: Dict[str, Any]) -> str:
         forced_html = "<b>Parsed.</b> The forced fallback passed"
     elif forced is False:
         forced_html = "<b>Failed too</b>"
-    elif rec.get("measurement_mode") == "12case-harness":
-        forced_html = "Not needed, auto passed"
+    elif _is_harness_record(rec):
+        # The fallback is only ever about case 1, so the row says what it is that passed.
+        if probe_protocol(rec)[0] > 1:
+            forced_html = "Not needed, single_leading_zero passed under auto on every phrasing"
+        else:
+            forced_html = "Not needed, single_leading_zero passed under auto"
     else:
         forced_html = "No forced run recorded"
     failed = rec["verdict"] == "FAIL"
     auto = "<b>%s of %s passed.</b>" % (fmt(rec["passed_cases"]), fmt(rec["total_cases"]))
+    contrast = trial_contrast(rec)
+    if contrast:
+        auto += " " + esc(contrast) + "."
     if failed and _mentions_null_calls(rec):
         auto += " <code>tool_calls</code> was null"
     return ('<dl class="set"><div class="%s"><dt><code>tool_choice="auto"</code></dt><dd>%s</dd></div>'
@@ -1123,8 +1532,18 @@ def spec_rows(rec: Dict[str, Any]) -> List[Tuple[str, str]]:
         ("RAM", n_html(rec["ram_gib"], None, "GiB")),
         ("Reasoning effort", esc(rec["reasoning_effort"])),
         ("Measured by", "<code>" + esc(rec.get("measurement_mode") or "n/a") + "</code>"),
+        ("Protocol", esc(protocol_text(rec))),
         ("Tested", _time(rec["tested_at"])),
     ]
+    trials, _temperature = probe_protocol(rec)
+    if trials > 1:
+        trials_passed, trials_total = trial_tally(rec)
+        # The forced canary replay is a trial, not a phrasing: the single-trial count is named accordingly.
+        how = "%s phrasings" % fmt(trials) if phrasing_count(rec) == trials else "%s trials" % fmt(trials)
+        rows.append(("pass^%d rate" % trials, "%s%% (%s of %s cases, all %s)" % (
+            fmt(pass_pow_k_rate(rec)), fmt(rec["passed_cases"]), fmt(rec["total_cases"]), how)))
+        rows.append(("Single-trial rate", "%s%% (%s of %s trials)" % (
+            fmt(single_trial_rate(rec)), fmt(trials_passed), fmt(trials_total))))
     runs = rec.get("repeat_runs")
     if _is_int(runs) and runs > 1:
         rows.append(("Repeat runs", "%d consecutive, identical case outcomes" % runs))
@@ -1188,10 +1607,20 @@ def hero_html(records: Sequence[Dict[str, Any]]) -> str:
         fails = sum(1 for rec in records if rec["verdict"] == "FAIL")
         title = ('<span class="h-k">Local models, real hardware</span>%d configuration%s probed<br>under tool_choice="auto"'
                  % (len(records), "" if len(records) == 1 else "s"))
-        tail = (" Every record ran the same 12-case harness, so pass counts are comparable; throughput comes from "
-                "separate benchmark sessions, so this is not a like-for-like speed ranking."
-                if _all_harness(records) else
-                " Probe counts differ between records, so this is an initial investigation and not a like-for-like ranking.")
+        tail = (" Probe counts differ between records, so this is an initial investigation and not a like-for-like ranking.")
+        if _all_harness(records):
+            tags = [tag for tag, _count in _tag_counts(records)]
+            if tags == [LEGACY_PROTOCOL_TAG]:
+                tail = (" Every record ran the same 12-case harness, so pass counts are comparable; throughput comes "
+                        "from separate benchmark sessions, so this is not a like-for-like speed ranking.")
+            elif len(tags) == 1:
+                tail = (" Every record ran the same 12 cases under %s, so pass counts are comparable; throughput "
+                        "comes from separate benchmark sessions, so this is not a like-for-like speed ranking."
+                        % _tag_kind(tags[0]))
+            else:
+                tail = (" Every record ran the same 12 cases under different protocols (%s), so pass counts are "
+                        "compared within a protocol; throughput comes from separate benchmark sessions, so this is "
+                        "not a like-for-like speed ranking." % ", ".join(tags))
         copy = ('Each record is one tested configuration (model build, quant and engine) under '
                 '<code>tool_choice="auto"</code>. %d passed every probe and %d failed.%s' % (passes, fails, tail))
         rows = [
@@ -1263,13 +1692,24 @@ def column_header() -> str:
             '<span class="r">RAM<br>GiB</span><span>Engine</span><span></span></div>')
 
 
+def protocol_badge(rec: Dict[str, Any]) -> str:
+    """The protocol a row was measured with, under its pass count: ``pass^3 · temp=default``
+    or ``1-prompt · temp=0``, plus the trial tally when whole cases and single
+    trials disagree (``35 of 36 trials passed (97.2%)``)."""
+    tags = ['<span class="tag">%s</span>' % esc(protocol_tag(rec))]
+    contrast = trial_contrast(rec)
+    if contrast:
+        tags.append('<span class="tag tag-t">%s</span>' % esc(contrast))
+    return "".join(tags)
+
+
 def row_html(rec: Dict[str, Any], model: Dict[str, Any]) -> str:
     slug = rec["slug"]
     metrics = rec["metrics"]
     detail_url = "models/%s.html" % slug
     search = " ".join([rec["display_name"], rec["model_id"], rec["variant_type"], rec["engine"],
                        rec["quant"], rec["draft_model"], rec["hardware"], rec["platform"],
-                       rec["reasoning_effort"], slug]).lower()
+                       rec["reasoning_effort"], slug, protocol_tag(rec)]).lower()
     attrs = " ".join([
         'data-platform="%s"' % esc(rec["platform"]),
         'data-verdict="%s"' % esc(rec["verdict"]),
@@ -1289,8 +1729,8 @@ def row_html(rec: Dict[str, Any], model: Dict[str, Any]) -> str:
              % (esc(slug), esc(detail_url), esc(rec["display_name"]), esc(variant_label(rec["variant_type"])))),
         cell("c-s", "Coding tok/s", '<div class="sp1">' + n_html(metrics.get("coding_tok_s"), "coding_tok_s") + track + "</div>"),
         cell("c-v", "Probes passed under auto", '<div class="pb">' + pips(rec)
-             + '<span class="pw">' + verdict_html(rec) + '<span class="pc n">%s of %s</span></span></div>'
-             % (fmt(rec["passed_cases"]), fmt(rec["total_cases"]))),
+             + '<span class="pw">' + verdict_html(rec) + '<span class="pc n">%s of %s</span></span>'
+             % (fmt(rec["passed_cases"]), fmt(rec["total_cases"])) + protocol_badge(rec) + "</div>"),
         cell("cn", "Long decode tok/s", n_html(metrics.get("long_decode_tok_s"), "long_decode_tok_s", "tok/s")),
         cell("cn", "First token seconds", n_html(metrics.get("ttft_s"), "ttft_s", "s")),
         cell("cn", "Harmonic mean tok/s", n_html(metrics.get("hmean_tok_s"), "hmean_tok_s", "tok/s")),
@@ -1341,6 +1781,47 @@ def leaderboard_html(records: Sequence[Dict[str, Any]], engines: Sequence[str]) 
     ])
 
 
+def protocol_intro(records: Sequence[Dict[str, Any]]) -> str:
+    """The methodology's protocol sentence: what the records on the page were measured with."""
+    auto = '<code>tool_choice="auto"</code>'
+    groups = _tag_counts(records)
+    tags = [tag for tag, _count in groups]
+    if not tags or tags == [LEGACY_PROTOCOL_TAG]:
+        return "Every request uses %s at <code>temperature=0</code>" % auto
+    if len(tags) == 1:
+        if tags[0] == "hand-run":
+            return "Every request uses %s" % auto
+        trials, temperature = probe_protocol(records[0])
+        phrasings = phrasing_count(records[0])
+        if trials > 1:
+            if phrasings == trials:
+                return ("Every request uses %s at %s, and every case is asked %s times, once per everyday phrasing "
+                        "(<code>%s</code>): a case passes only when all %s phrasings pass"
+                        % (auto, _temperature_phrase(temperature), fmt(trials), _tag_kind(tags[0]), fmt(trials)))
+            return ("Every request uses %s at %s, and every case is asked %s times over %s everyday phrasings "
+                    "(<code>%s</code>): a case passes only when all %s trials pass"
+                    % (auto, _temperature_phrase(temperature), fmt(trials), fmt(phrasings), _tag_kind(tags[0]),
+                       fmt(trials)))
+        return "Every request uses %s at %s, one prompt per case" % (auto, _temperature_phrase(temperature))
+    measured = ["%s record%s %s measured as %s (%s)" % (fmt(count), "" if count == 1 else "s",
+                                                       "was" if count == 1 else "were", _tag_kind(tag),
+                                                       _tag_description(tag))
+                for tag, count in groups]
+    return "Every request uses %s. %s" % (auto, "; ".join(measured))
+
+
+def _order_note(records: Sequence[Dict[str, Any]]) -> str:
+    """The Order rule's last sentence: how alike the records behind the table are."""
+    if not _all_harness(records):
+        return "Records were probed with different case counts."
+    tags = [tag for tag, _count in _tag_counts(records)]
+    if len(tags) > 1:
+        return "Every record ran the same 12 cases; the protocol differs per row."
+    if tags == [LEGACY_PROTOCOL_TAG]:
+        return "Every record ran the same 12-case harness."
+    return "Every record ran the same 12 cases under %s." % _tag_kind(tags[0])
+
+
 def methodology_html(records: Sequence[Dict[str, Any]]) -> str:
     case_items = "".join(
         '<li><span class="c-n">%d</span><code>%s</code><span class="c-c">%s</span><span class="c-w">%s</span></li>'
@@ -1353,25 +1834,34 @@ def methodology_html(records: Sequence[Dict[str, Any]]) -> str:
 
     rigs = _rigs(records)
     machines = "; ".join(rigs) if rigs else "none yet"
+    means = (" In a pass^k record the per-case latency and token figures are means over the phrasings; "
+             "every phrasing keeps its own figures in the record."
+             if any(rec.get("measurement_mode") == PASS_POW_K_MODE for rec in records) else "")
+    # A measurement mode is explained only when it has records: no "0 records" noise on an all-legacy table.
+    pass_pow_k = ("<code>12case-pass-pow-k</code> (" + count(PASS_POW_K_MODE) + ") covers all 12 cases, several "
+                  "phrasings each. ") if _mode_counts(records)[PASS_POW_K_MODE] else ""
     return "\n".join([
         '<section id="methodology" aria-labelledby="m-title"><div class="wrap">',
         '<div class="m-top"><div class="m-intro"><h2 id="m-title">How the 12 probes work</h2>',
         "<p>Each model configuration gets OpenAI-compatible tools and is asked to do what an agent does: "
         "call one tool, call two at once, read a result, respect a schema, and stay quiet when no tool is "
-        'needed. Every request uses <code>tool_choice="auto"</code> at <code>temperature=0</code>; the two '
+        "needed. " + protocol_intro(records) + "; the two "
         "restraint cases are negative controls in which calling a tool would be the wrong answer.</p>",
         '<dl class="rules">',
         "<div><dt>Verdict</dt><dd>PASS when every case passes. FAIL when no case outside restraint and "
         "canary passes, or when the pass rate is under 50%. Anything else is PARTIAL.</dd></div>",
+        "<div><dt>Protocols</dt><dd><code>pass^k</code> asks each case as k everyday phrasings at the "
+        "server's default temperature and passes a case only when all k pass; the record keeps the prompt, "
+        "latency and reason of every phrasing. The earlier protocol sent one fixed prompt per case at "
+        "<code>temperature=0</code> (<code>--trials 1 --temperature 0</code>) and is kept as the "
+        "<code>1-prompt · temp=0</code> baseline. Each row is tagged with its protocol.</dd></div>",
         "<div><dt>RAM fit</dt><dd>A model fits when <code>ram_gib &lt;= RAM * 0.78</code>. The rest is "
         "headroom for the OS and runtime.</dd></div>",
         "<div><dt>Order</dt><dd>Verdict, then newest test date, then harmonic-mean throughput. The order "
-        "is a reading aid, not a ranking. " + ("Every record ran the same 12-case harness."
-                                               if _all_harness(records) else
-                                               "Records were probed with different case counts.") + "</dd></div>",
-        "<div><dt>Data</dt><dd>Nothing is interpolated or averaged in. Missing values show as n/a. "
-        "<code>12case-harness</code> (" + count("12case-harness") + ") always covers all 12 cases. "
-        "<code>manual-verified-probe</code> (" + count("manual-verified-probe") + ") lists only the probes "
+        "is a reading aid, not a ranking. " + _order_note(records) + "</dd></div>",
+        "<div><dt>Data</dt><dd>Nothing is interpolated. Missing values show as n/a." + means + " "
+        "<code>12case-harness</code> (" + count(HARNESS_MODE) + ") always covers all 12 cases. " + pass_pow_k
+        + "<code>manual-verified-probe</code> (" + count(HAND_RUN_MODE) + ") lists only the probes "
         "that were run by hand.</dd></div>",
         "<div><dt>Scope</dt><dd>A verdict describes one tested configuration: this model build, this quant "
         'and this engine, under <code>tool_choice="auto"</code>. It is not a verdict on the base model.</dd></div>',
@@ -1495,6 +1985,10 @@ def cases_table(rec: Dict[str, Any]) -> str:
         note = "Forced run skipped because auto passed" if case.get("skipped_auto_passed") else case_note(case, with_tokens=True)
         raw = case.get("raw_content_preview")
         raw_html = '<pre class="raw"><code>' + esc(raw) + "</code></pre>" if raw else '<span class="mut">n/a</span>'
+        result = verdict_html({"verdict": "PASS" if passed else "FAIL"})
+        tally = trial_tally_text(case)
+        if tally and case.get("category") != "canary":
+            result += '<span class="trl">%s of %s phrasings</span>' % (fmt(case.get("trials_passed")), fmt(case.get("trials_total")))
         rows.append(
             '<tr class="%s"><td class="cell-n">%d</td>'
             '<td data-label="Case" class="cell-case"><code>%s</code></td>'
@@ -1504,11 +1998,10 @@ def cases_table(rec: Dict[str, Any]) -> str:
             '<td data-label="Tokens in / out" class="cell-num">%s / %s</td>'
             '<td data-label="Note">%s</td>'
             '<td data-label="Raw snippet" class="cell-raw">%s</td></tr>'
-            % ("pass" if passed else "fail", number, brk(case["case_id"]), esc(case["category"]),
-               verdict_html({"verdict": "PASS" if passed else "FAIL"}),
+            % ("pass" if passed else "fail", number, brk(case["case_id"]), esc(case["category"]), result,
                (("%d ms" % case["latency_ms"]) if _is_int(case.get("latency_ms")) else '<span class="mut">n/a</span>'),
                display(case.get("prompt_tokens")), display(case.get("completion_tokens")),
-               note or '<span class="mut">n/a</span>', raw_html))
+               (note or '<span class="mut">n/a</span>') + trials_html(case), raw_html))
     return "\n".join([
         '<table class="tbl case-t">',
         '<caption class="vh">Every probe run against this configuration</caption>',
@@ -1533,15 +2026,18 @@ def render_detail(rec: Dict[str, Any], records: Sequence[Dict[str, Any]], site_u
     hmean = display(metrics.get("hmean_tok_s"), "hmean_tok_s")
     speed = ("No throughput metrics recorded." if coding == "n/a" and hmean == "n/a"
              else "Coding %s tok/s, harmonic mean %s tok/s." % (coding, hmean))
+    trials, _temperature = probe_protocol(rec)
+    # pass^k records say so wherever the pass count is stated: a 12/12 there means 12 cases at k of k phrasings.
+    measured_as = ", measured as %s" % protocol_text(rec) if trials > 1 else ""
     title = '%s: %s under tool_choice="auto" · %s' % (rec["display_name"], rec["verdict"], SITE_TITLE)
-    description = ("%s: %s, %s/%s probes passed under tool_choice=auto on %s. Engine %s, quant %s. %s Tested %s." % (
-        rec["display_name"], rec["verdict"], fmt(rec["passed_cases"]), fmt(rec["total_cases"]),
-        rec["hardware"], rec["engine"], rec["quant"], speed, rec["tested_at"]))
+    description = ("%s: %s, %s/%s probes passed under tool_choice=auto on %s%s. Engine %s, quant %s. %s Tested %s." % (
+        rec["display_name"], rec["verdict"], fmt(rec["passed_cases"]), fmt(rec["total_cases"]), rec["hardware"],
+        " (%s)" % protocol_tag(rec) if trials > 1 else "", rec["engine"], rec["quant"], speed, rec["tested_at"]))
     summary = ("%s: %s of %s probes passed under tool_choice=auto (auto pass rate %s%%) on %s as one tested "
-               "configuration (%s, %s, %s). %s"
+               "configuration (%s, %s, %s)%s. %s"
                % (rec["verdict"], fmt(rec["passed_cases"]), fmt(rec["total_cases"]),
                   fmt(rec["auto_tool_pass_rate"]), rec["hardware"], rec["display_name"], rec["quant"],
-                  rec["engine"], rec["diagnosis"]))
+                  rec["engine"], measured_as, rec["diagnosis"]))
     dataset = {
         "@context": "https://schema.org", "@type": "Dataset",
         "name": '%s: tool_choice="auto" probe record' % rec["display_name"],
@@ -1605,7 +2101,8 @@ def render_detail(rec: Dict[str, Any], records: Sequence[Dict[str, Any]], site_u
         "<h1>" + esc(rec["display_name"]) + "</h1>",
         '<p class="lede">' + verdict_html(rec) + ' <span class="pc n">' + fmt(rec["passed_cases"]) + " of "
         + fmt(rec["total_cases"]) + '</span> probes passed under <code>tool_choice="auto"</code> on '
-        + esc(rec["hardware"]) + ". This verdict describes the tested configuration (model build, quant and "
+        + esc(rec["hardware"]) + (". Measured as " + esc(protocol_text(rec)) if trials > 1 else "")
+        + ". This verdict describes the tested configuration (model build, quant and "
         "engine), not the base model in general.</p>",
         '<p class="id-line">Model ID <code>' + brk(rec["model_id"]) + "</code></p>",
         '<section id="configuration" aria-labelledby="h-config"><h2 id="h-config">Configuration</h2>'
@@ -1660,12 +2157,23 @@ def _llm_metrics(rec: Dict[str, Any]) -> str:
 
 def render_llms_txt(records: Sequence[Dict[str, Any]], site_url: str) -> str:
     data_as_of = max((rec["tested_at"] for rec in records), default="n/a")
-    compared = ("Every record ran the same 12-case harness, so probe pass counts are directly comparable; "
-                "throughput comes from separate benchmark sessions, so the table is not a like-for-like speed "
-                "ranking."
-                if _all_harness(records) else
-                "Records use different probe counts (12-case harness versus hand-run probes), so they are not "
-                "a like-for-like ranking.")
+    tags = [tag for tag, _count in _tag_counts(records)]
+    if _all_harness(records) and len(tags) == 1:
+        if tags == [LEGACY_PROTOCOL_TAG]:
+            compared = ("Every record ran the same 12-case harness, so probe pass counts are directly comparable; "
+                        "throughput comes from separate benchmark sessions, so the table is not a like-for-like speed "
+                        "ranking.")
+        else:
+            compared = ("Every record ran the same 12 cases under %s (%s), so probe pass counts are directly "
+                        "comparable; throughput comes from separate benchmark sessions, so the table is not a "
+                        "like-for-like speed ranking." % (_tag_kind(tags[0]), _tag_description(tags[0])))
+    elif _all_harness(records):
+        compared = ("Records ran the same 12 cases under different protocols (%s), so pass counts are compared "
+                    "within a protocol and not across; throughput comes from separate benchmark sessions, so the "
+                    "table is not a like-for-like speed ranking." % ", ".join(tags))
+    else:
+        compared = ("Records use different probe counts (12-case harness versus hand-run probes), so they are not "
+                    "a like-for-like ranking.")
     lines = [
         "# " + SITE_TITLE,
         "",
@@ -1679,6 +2187,10 @@ def render_llms_txt(records: Sequence[Dict[str, Any]], site_url: str) -> str:
         "",
         "The harness defines 12 cases (single calls, parallel calls, multi-turn round trips, strict schemas, "
         "optional arguments, restraint, numeric types, ambiguous tool selection and a forced-vs-auto canary). "
+        "Protocols: pass^k asks each case as k everyday phrasings at the server's default temperature and passes "
+        "a case only when all k pass (measurement_mode 12case-pass-pow-k, with trial_results per phrasing); the "
+        "earlier 12case-harness protocol sent one fixed prompt per case at temperature=0 and is kept as the "
+        "1-prompt · temp=0 baseline. "
         "Verdict rule: PASS when every case passes; FAIL when zero non-restraint cases pass or the auto pass "
         "rate is below 50%; otherwise PARTIAL. Manual-verified-probe records list only the probes actually run, "
         "and nothing is interpolated or invented.",
@@ -1696,14 +2208,22 @@ def render_llms_txt(records: Sequence[Dict[str, Any]], site_url: str) -> str:
             rec["draft_model"], rec["tested_at"]))
         lines.append("  Hardware: %s, %s GiB RAM. Platform: %s. Reasoning effort: %s. %s." % (
             rec["hardware"], fmt(rec["ram_gib"]), platform_label(rec["platform"]), rec["reasoning_effort"],
-            _llm_metrics(rec) or "No throughput metrics recorded."))
+            _llm_metrics(rec) or "No throughput metrics recorded"))  # the sentence adds the period
         extra = []
         fallback = rec.get("forced_fallback_passed")
         if fallback is not None:
             extra.append("forced_fallback_passed=%s" % ("true" if fallback else "false"))
         extra.append("measurement_mode=%s" % (rec.get("measurement_mode") or "n/a"))
+        if rec.get("measurement_mode") in (HARNESS_MODE, PASS_POW_K_MODE):
+            extra.append("protocol: %s" % protocol_tag(rec))
+            if probe_protocol(rec)[0] > 1:
+                trials_passed, trials_total = trial_tally(rec)
+                extra.append("pass^k rate %s%%, single-trial rate %s%% (%s of %s trials)" % (
+                    fmt(pass_pow_k_rate(rec)), fmt(single_trial_rate(rec)), fmt(trials_passed), fmt(trials_total)))
         extra.append("probes run: %s" % ", ".join(
-            "%s (%s)" % (c["case_id"], "pass" if c.get("passed") else "fail") for c in rec["cases"]))
+            "%s (%s%s)" % (case["case_id"], "pass" if case.get("passed") else "fail",
+                           (", " + trial_tally_text(case)) if trial_tally_text(case) and case.get("category") != "canary" else "")
+            for case in rec["cases"]))
         lines.append("  %s" % "; ".join(extra) + ".")
         lines.append("  Diagnosis: %s" % rec["diagnosis"])
         if rec.get("evidence_url"):
@@ -1875,7 +2395,7 @@ h1 { font: 700 52px/.95 var(--cond); letter-spacing: -.01em; }
 .sp1 .n { font: 700 21px/1.2 var(--cond); }
 .trk { height: 12px; background: var(--sf); }
 .trk i { display: block; height: 100%; background: var(--ink); }
-.pb { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; align-items: center; justify-content: start; }
+.pb { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 1px 10px; align-items: center; justify-content: start; }
 .pb .pips i { flex: 1 1 0; height: 16px; background: var(--ok); }
 .pb .pips .off { background: repeating-linear-gradient(135deg, var(--bad) 0 2px, transparent 2px 5px); border: 1.5px solid var(--bad); }
 .pw { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 5px; min-width: 0; }
@@ -1883,6 +2403,23 @@ h1 { font: 700 52px/.95 var(--cond); letter-spacing: -.01em; }
 .vd-fail { padding: 1px 7px; background: var(--bad); color: var(--on-bad); }
 .vd-partial { color: var(--part); }
 .pc { font-size: 13px; color: var(--ink2); white-space: nowrap; }
+/* Protocol micro-tags span the whole probes cell under the verdict, so the row keeps its height. */
+.tag { grid-column: 1 / -1; min-width: 0; max-width: 100%; font-size: 11px; line-height: 1.25; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tag-t { color: var(--ink2); font-weight: 600; }
+.trl { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--mut); }
+/* Per-phrasing results of a pass^k case (report pages): open when the case failed, one line when it passed. */
+.trials { margin-top: 6px; max-width: 100%; min-width: 0; font-size: 13px; }
+.trials summary { color: var(--ink2); }
+.trials summary:hover { color: var(--ink); }
+.trials ol { margin-top: 6px; display: grid; gap: 6px; }
+.trials li { padding: 5px 10px; border-left: 2px solid var(--ln2); line-height: 1.45; color: var(--ink2); overflow-wrap: anywhere; min-width: 0; }
+.trials li.ok { border-left-color: var(--ok); }
+.trials li.bad { border-left-color: var(--bad); }
+.trials li > b { color: var(--ink); }
+.trials .tl { color: var(--mut); font-variant-numeric: tabular-nums; }
+.trials .phr { display: block; }
+.trials .why { display: block; color: var(--bad); }
+.trials pre.raw { margin-top: 6px; }
 .cn .n { font: 600 18px/1.2 var(--cond); }
 .row .cn small { display: none; }
 [data-fit] { display: block; font-size: 12px; font-weight: 600; color: var(--fit); }
@@ -2095,6 +2632,9 @@ pre.raw { background: var(--sf); border: 1px solid var(--ln); padding: 10px 12px
   .tbl td[data-label]::before { content: attr(data-label); font-size: 11px; line-height: 1.5; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--mut); padding-top: 3px; overflow-wrap: anywhere; min-width: 0; }
   .tbl td.cell-raw { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .tbl td.cell-raw::before { margin-bottom: 6px; }
+  /* Stacked cells: the phrasing tally sits under the verdict badge, the phrasing list spans the card. */
+  .tbl td .trl { grid-column: 2; }
+  .tbl td .trials { grid-column: 1 / -1; margin-top: 10px; }
   .tbl .col-key { display: none; }
   .pager { flex-direction: column; }
   .rep h1 { overflow-wrap: anywhere; }

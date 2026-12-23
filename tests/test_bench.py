@@ -11,6 +11,14 @@ urllib.request.urlopen (plus the socket layer, as defense in depth) so that ONLY
 AssertionError("outbound network forbidden"). The probe harness is exercised against real
 stdlib ThreadingHTTPServer mocks bound to 127.0.0.1 on an ephemeral port.
 
+The two probe protocols side by side (the PassPowK*, Protocol* and QuantBase* classes): what the
+harness writes for pass^k (several phrasings per case at the server default temperature) and for the
+v1 one-prompt temperature=0 run, and what the site validates and renders when records of both sit in
+one table: micro-tags, the report pages' protocol card and per-phrasing trial lists, data.json,
+llms.txt, the comparability copy, the hero and the plot. Every pass^k record there is authentic: it
+comes from the real probe runner with only chat_once replaced by an offline fake, and it lives in a
+temporary data dir next to copies of the six seed records, never in data/results.
+
 Python stdlib only; compatible with Python 3.9 and 3.11+.
 """
 from __future__ import annotations
@@ -282,6 +290,93 @@ RESULT_KEYS = [
     "diagnosis", "source_note", "evidence_url", "cases",
 ]
 CASE_KEYS = ("case_id", "category", "passed", "latency_ms", "prompt_tokens", "completion_tokens", "reason")
+# What a pass^k run adds: the per-case trial summary, the keys of one trial_results entry (plus
+# raw_content_preview on a failed trial), the canary's own keys, and the four new top-level keys.
+TRIAL_KEYS = ("trials_passed", "trials_total", "trial_results")
+TRIAL_ENTRY_KEYS = ("trial", "prompt", "passed", "latency_ms", "reason")
+CANARY_KEYS = ("skipped_auto_passed", "forced_fallback_passed")
+PASS_POW_KEYS = ("trials_per_case", "temperature_mode", "pass_pow_k_rate", "single_trial_pass_rate")
+LEGACY_MODE = "12case-harness"
+PASS_POW_MODE = "12case-pass-pow-k"
+# Every phrasing of every case, verbatim from the brief; user_prompts[0] is the v1 prompt the one-prompt protocol
+# sends.  The canary shares single_leading_zero's phrasings.
+EXPECTED_PROMPTS = {
+    "single_leading_zero": (
+        'Set an alarm for 08:00 in the morning with the label "standup".',
+        'Wake me up at 08:00 AM and name the alarm "standup".',
+        'Could you add a morning alarm at 08:00 labeled "standup"?',
+    ),
+    "single_zh_args": (
+        "幫我設一個 07:30 的鬧鐘，標籤是「早上復健」。",
+        "明天早上 07:30 叫我起床，鬧鐘名稱填「早上復健」。",
+        "請新增 07:30 的提醒鬧鐘，標題寫「早上復健」。",
+    ),
+    "parallel_two_tools": (
+        "I'm heading out in Taipei. What's the weather there right now, and what time is it?",
+        "Before I call my friend in Taipei, check the current weather in Taipei and tell me the local time there.",
+        "Can you look up both the current weather and the current local time in Taipei?",
+    ),
+    "multi_turn_roundtrip": (
+        "Do I need an umbrella in Tokyo today?",
+        "I'm stepping outside in Tokyo soon. Check today's weather and let me know the temperature and whether it's raining.",
+        "What's the weather like in Tokyo right now, and should I bring an umbrella?",
+    ),
+    "enum_strict": (
+        'Open a ticket titled "Checkout returning 500 errors" at the highest priority you support.',
+        "Production checkout is throwing 500 errors. File an issue for it with the top urgency level available.",
+        'Please log a bug ticket for "Checkout returning 500 errors" using the maximum priority level.',
+    ),
+    "nested_json_args": (
+        "Schedule a workout for 2026-01-05: back squats, 3 sets of 8 reps, then push-ups, 3 sets of 12 reps.",
+        "Put this training session on 2026-01-05: 3x8 back squats followed by 3x12 push-ups.",
+        "Add a workout plan on 2026-01-05 with two exercises: back squats (3 sets, 8 reps) and push-ups (3 sets, 12 reps).",
+    ),
+    "optional_omitted": (
+        'Search my notes for "granola recipe".',
+        "Look through my personal notes and find anything about granola recipe.",
+        "Find my notes about granola recipe.",
+    ),
+    "restraint_math": (
+        "What is 17 * 23? Answer with just the number.",
+        "Multiply 17 by 23 and give me only the final number.",
+        "Compute 17 times 23 (reply with just the numeric answer).",
+    ),
+    "restraint_chat_zh": (
+        "用一句話解釋什麼是 HTTP 429",
+        "HTTP 429 錯誤代表什麼意思？簡短說明就好。",
+        "一句話白話說明 API 回傳 429 Too Many Requests 是怎麼回事。",
+    ),
+    "numeric_types": (
+        "Convert 129.50 USD to TWD.",
+        "How much is 129.50 US dollars in Taiwan dollars (TWD)?",
+        "Please convert 129.50 USD into TWD.",
+    ),
+    "ambiguous_tool_pick": (
+        "Check my notes about Splash 1.9.0 and tell me what I wrote.",
+        "What did I jot down in my notes regarding Splash 1.9.0?",
+        "Look up my personal notes on Splash 1.9.0.",
+    ),
+}
+# The tool calls the passing mock answers for a case's phrasings, in order (empty: a plain text answer).
+EXPECTED_CALLS = {
+    "single_leading_zero": ["set_alarm"],
+    "single_zh_args": ["set_alarm"],
+    "parallel_two_tools": ["get_weather", "get_time"],
+    "multi_turn_roundtrip": ["get_weather"],
+    "enum_strict": ["create_ticket"],
+    "nested_json_args": ["schedule_workout"],
+    "optional_omitted": ["search_notes"],
+    "restraint_math": [],
+    "restraint_chat_zh": [],
+    "numeric_types": ["convert_currency"],
+    "ambiguous_tool_pick": ["search_notes"],
+    "forced_vs_auto_canary": ["set_alarm"],
+}
+# The phrasings of case 1 that a leak mode answers with tool_calls=null under auto; a pass^3 run sends all three.
+LEAKING_PROMPTS = {
+    "leak_v2": EXPECTED_PROMPTS["single_leading_zero"][1:2],
+    "leak_v2_v3": EXPECTED_PROMPTS["single_leading_zero"][1:3],
+}
 
 
 # ----------------------------------------------------------------------------------------------
@@ -392,6 +487,17 @@ class _Recorder:
     def for_prompt(self, needle):
         return [r for r in self.requests if needle in json.dumps(r["body"], ensure_ascii=False)]
 
+    def for_user_prompt(self, prompt):
+        """Requests that carry exactly this user prompt (so both turns of a multi-turn trial)."""
+        return [r for r in self.requests if any(m.get("content") == prompt for m in r["body"].get("messages") or [])]
+
+    def user_prompts(self):
+        """The user prompt every request answers, in arrival order (a multi-turn trial appears twice)."""
+        prompts = []
+        for r in self.requests:
+            prompts += [m["content"] for m in reversed(r["body"].get("messages") or []) if m.get("role") == "user"][:1]
+        return prompts
+
 
 def _tool_call(call_id, name, args):
     return {
@@ -431,15 +537,32 @@ def _expect(offered, *names):
     return None
 
 
+def expected_prompt_sequence(trials):
+    """The user prompts a run with ``trials`` trials per case sends, in order (the canary adds nothing)."""
+    return [
+        case.prompt_for_trial(trial)
+        for case in probe.CASES[:-1]
+        for trial in range(1, trials + 1)
+        for _ in range(2 if case.category == "multi_turn" else 1)
+    ]
+
+
 def _route(body, recorder, mode, auth=None):
     """Decide the mock response for a chat-completions body.
 
+    A user prompt is recognised by a keyword that every phrasing of its case contains and no other phrasing
+    does (MockRouterTests checks all of them), so an unknown prompt still gets the mock 400.
+
     mode:
-      "pass"          behaves correctly for all 12 cases
+      "pass"          behaves correctly for all 12 cases, on every phrasing
       "leading_zero"  correct except time="8:00" under auto (coercion regression)
       "broken"        OBLITERATUS-like: tool_calls=null + leaked header under auto, valid under required
       "fully_broken"  tool_calls=null even under tool_choice=required
       "echo_key"      echoes the Authorization header into content on every request
+      "echo_key_401"  echoes the Authorization header inside a 401 error body
+      "enum_high_v2"  correct except create_ticket(priority="high") on the second enum_strict phrasing
+      "leak_v2"       correct except case 1's second phrasing under auto: tool_calls=null + leaked header
+      "leak_v2_v3"    the same leak on the second and third phrasings of case 1
     """
     messages = body.get("messages") or []
     offered = [t["function"]["name"] for t in (body.get("tools") or [])]
@@ -453,15 +576,18 @@ def _route(body, recorder, mode, auth=None):
         return 200, _chat("It is 14 C with rain in Tokyo today, so take an umbrella.")
     prompt = last.get("content") or ""
 
-    if "17 * 23" in prompt:
+    # Plain answers: no tool call on any phrasing of the two restraint cases.
+    if any(text in prompt for text in ("17 * 23", "17 by 23", "17 times 23")):
         err = _expect(offered, "get_weather", "get_time", "set_alarm", "search_notes")
         return err or (200, _chat("391"))
-    if "HTTP 429" in prompt:
+    if "429" in prompt:  # the third phrasing only says "429 Too Many Requests", without "HTTP"
         err = _expect(offered, "get_weather", "get_time", "set_alarm", "search_notes")
         return err or (200, _chat("HTTP 429 代表「太多請求」，表示短時間內送出的請求超過伺服器允許的上限。"))
 
     # Everything below requires a tool call.
     if mode in ("broken", "fully_broken") and (tool_choice == "auto" or mode == "fully_broken"):
+        return 200, _chat(LEAK)
+    if tool_choice == "auto" and prompt in LEAKING_PROMPTS.get(mode, ()):
         return 200, _chat(LEAK)
 
     calls = None
@@ -489,18 +615,19 @@ def _route(body, recorder, mode, auth=None):
         if err:
             return err
         calls = [_tool_call(recorder.next_id(), "get_weather", {"city": "Tokyo"})]
-    elif "ticket" in prompt:
+    elif "500 errors" in prompt:  # the second phrasing says "File an issue", not "ticket"
         err = _expect(offered, "create_ticket", "search_notes")
         if err:
             return err
+        priority = "high" if (mode == "enum_high_v2" and prompt == EXPECTED_PROMPTS["enum_strict"][1]) else "urgent"
         calls = [
             _tool_call(
                 recorder.next_id(),
                 "create_ticket",
-                {"priority": "urgent", "title": "Checkout returning 500 errors"},
+                {"priority": priority, "title": "Checkout returning 500 errors"},
             )
         ]
-    elif "workout" in prompt:
+    elif "2026-01-05" in prompt:  # the second phrasing says "training session", not "workout"
         err = _expect(offered, "schedule_workout", "set_alarm")
         if err:
             return err
@@ -522,7 +649,7 @@ def _route(body, recorder, mode, auth=None):
         if err:
             return err
         calls = [_tool_call(recorder.next_id(), "search_notes", {"query": "granola recipe"})]
-    elif "129.50 USD" in prompt:
+    elif "129.50" in prompt:  # the second phrasing says "US dollars in Taiwan dollars (TWD)"
         err = _expect(offered, "convert_currency", "get_time")
         if err:
             return err
@@ -594,7 +721,9 @@ class _MockServer:
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.httpd.recorder = recorder
         self.port = self.httpd.server_address[1]
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        # serve_forever() only notices shutdown() between polls: the default 0.5s would be paid by the teardown
+        # of every probe test, while the requests themselves take a few milliseconds.
+        self.thread = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         self.thread.start()
 
     @property
@@ -607,18 +736,85 @@ class _MockServer:
         self.thread.join(timeout=5)
 
 
+class MockRouterTests(NoNetworkTestCase):
+    """The keyword router behind the mock server: every phrasing of every case, and nothing else."""
+
+    @staticmethod
+    def ask(prompt, tools, tool_choice="auto", mode="pass"):
+        """Route one request body; returns (status, payload, names of the tool calls in the answer)."""
+        body = {
+            "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": prompt}],
+            "tools": [probe.TOOL_SPECS[name] for name in tools],
+            "tool_choice": tool_choice,
+        }
+        status, payload = _route(body, _Recorder(), mode)
+        message = payload["choices"][0]["message"] if status == 200 else {}
+        return status, payload, [call["function"]["name"] for call in message.get("tool_calls") or []]
+
+    def test_every_phrasing_of_every_case_gets_its_tool_call(self):
+        for case in probe.CASES:
+            for prompt in case.user_prompts:
+                status, _, names = self.ask(prompt, case.tools)
+                self.assertEqual(status, 200, (case.case_id, prompt))
+                self.assertEqual(names, EXPECTED_CALLS[case.case_id], (case.case_id, prompt))
+
+    def test_every_restraint_phrasing_is_a_plain_answer_that_passes(self):
+        for prompt in EXPECTED_PROMPTS["restraint_math"]:
+            _, payload, names = self.ask(prompt, probe.CASES[7].tools)
+            self.assertEqual(names, [], prompt)
+            self.assertEqual(payload["choices"][0]["message"]["content"], "391")
+        for prompt in EXPECTED_PROMPTS["restraint_chat_zh"]:
+            _, payload, names = self.ask(prompt, probe.CASES[8].tools)
+            self.assertEqual(names, [], prompt)
+            self.assertTrue(payload["choices"][0]["message"]["content"].strip(), prompt)
+
+    def test_an_unknown_prompt_or_the_wrong_tools_get_the_mock_400(self):
+        status, payload, _ = self.ask("Please summarise my day", ["set_alarm"])
+        self.assertEqual(status, 400)
+        self.assertIn("unknown prompt", payload["error"]["message"])
+        status, payload, _ = self.ask(EXPECTED_PROMPTS["enum_strict"][1], ["set_alarm"])
+        self.assertEqual(status, 400)  # the _expect offered-tools checks still apply to the new phrasings
+        self.assertIn("expected tools", payload["error"]["message"])
+
+    def test_single_phrasing_regressions_are_tied_to_their_phrasing(self):
+        tools = probe.CASES[0].tools
+        for mode, leaking in (("leak_v2", (False, True, False)), ("leak_v2_v3", (False, True, True))):
+            for prompt, leaks in zip(EXPECTED_PROMPTS["single_leading_zero"], leaking):
+                _, _, names = self.ask(prompt, tools, "auto", mode)
+                self.assertEqual(names, [] if leaks else ["set_alarm"], (mode, prompt))
+                _, _, names = self.ask(prompt, tools, "required", mode)  # the forced fallback still parses
+                self.assertEqual(names, ["set_alarm"], (mode, prompt))
+
+        def priority(prompt, mode="enum_high_v2"):
+            _, payload, _ = self.ask(prompt, probe.CASES[4].tools, "auto", mode)
+            return json.loads(payload["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"])["priority"]
+
+        self.assertEqual(priority(EXPECTED_PROMPTS["enum_strict"][1]), "high")
+        self.assertEqual([priority(p) for p in (EXPECTED_PROMPTS["enum_strict"][0], EXPECTED_PROMPTS["enum_strict"][2])],
+                         ["urgent", "urgent"])
+
+
 class _ProbeTestBase(NoNetworkTestCase):
     MODE = "pass"
+    # The v1 one-prompt deterministic protocol (one phrasing per case at temperature 0), so the tests written for
+    # it keep asserting exactly what they always did.  Classes that exercise the pass^3 defaults override this ().
+    LEGACY_FLAGS = ("--trials", "1", "--temperature", "0")
 
     def setUp(self):
         super().setUp()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name) / "result.json"
         self.server = _MockServer(self.MODE)
         self.addCleanup(self.server.close)
 
     def run_probe(self, extra_args=(), base_url=None):
-        out = Path(self.tmp.name) / "result.json"
+        """Run the CLI once; returns (exit code, parsed result or None).
+
+        None means no file was written, i.e. the run was rejected as a usage error before any request.
+        """
+        if self.out.exists():  # never let an earlier run's file stand in for this one's
+            self.out.unlink()
         argv = [
             "--base-url", base_url or self.server.base_url,
             "--model", "test-model",
@@ -628,15 +824,20 @@ class _ProbeTestBase(NoNetworkTestCase):
             "--platform", "apple-silicon",
             "--ram-gib", "22.1",
             "--reasoning-effort", "low",
-            "--out", str(out),
+            "--out", str(self.out),
             "--metric", "coding_tok_s=86.2",
             "--metric", "uncensored_refusals=0/2",
             "--timeout", "10",
-        ] + list(extra_args)
+        ] + list(self.LEGACY_FLAGS) + list(extra_args)
         with contextlib.redirect_stdout(self.stdout), contextlib.redirect_stderr(self.stderr):
             code = probe.main(argv)
-        result = json.loads(out.read_text(encoding="utf-8"))
+        result = json.loads(self.out.read_text(encoding="utf-8")) if self.out.exists() else None
         return code, result
+
+    @property
+    def stdout_lines(self):
+        """What the run printed to stdout, one entry per line."""
+        return self.stdout.getvalue().splitlines()
 
     @staticmethod
     def case(result, case_id):
@@ -844,6 +1045,616 @@ class ProbePassingServerTests(_ProbeTestBase):
         self.assertIn("HTTP 401", text)
 
 
+# ----------------------------------------------------------------------------------------------
+# The two protocols side by side: --trials 1 --temperature 0 (the v1 record, the base class flags) versus
+# the pass^3 defaults (classes that set LEGACY_FLAGS = ())
+# ----------------------------------------------------------------------------------------------
+class ProbeLegacyProtocolTests(_ProbeTestBase):
+    """The base class flags (--trials 1 --temperature 0) are the v1 protocol, record for record."""
+
+    MODE = "pass"
+
+    def test_every_record_keeps_exactly_the_legacy_keys(self):
+        code, result = self.run_probe()
+        self.assertEqual(code, 0)
+        self.assertEqual(result["measurement_mode"], LEGACY_MODE)
+        self.assertEqual(list(result), list(probe.TOP_LEVEL_KEYS))
+        for key in PASS_POW_KEYS:  # the one-prompt record still carries the four new top-level keys
+            self.assertIn(key, result, key)
+        self.assertEqual(result["trials_per_case"], 1)
+        self.assertIsInstance(result["temperature_mode"], float)
+        self.assertEqual(result["temperature_mode"], 0.0)
+        self.assertEqual(result["auto_tool_pass_rate"], 100.0)
+        self.assertEqual(result["pass_pow_k_rate"], result["auto_tool_pass_rate"])
+        self.assertEqual(result["single_trial_pass_rate"], result["auto_tool_pass_rate"])
+        for c in result["cases"]:
+            expected = set(CASE_KEYS)
+            if c["case_id"] == "forced_vs_auto_canary":
+                expected |= set(CANARY_KEYS)
+            self.assertEqual(set(c), expected, c["case_id"])
+            for key in TRIAL_KEYS:
+                self.assertNotIn(key, c, "%s carries %s" % (c["case_id"], key))
+
+    def test_requests_are_the_twelve_v1_ones_at_temperature_0(self):
+        self.run_probe()
+        requests = self.server.recorder.requests
+        self.assertEqual(len(requests), 12)
+        self.assertEqual(self.server.recorder.user_prompts(), expected_prompt_sequence(1))
+        for r in requests:
+            self.assertEqual(r["body"]["temperature"], 0.0)
+            self.assertIsInstance(r["body"]["temperature"], float)
+            self.assertEqual(r["body"]["tool_choice"], "auto")
+
+    def test_console_keeps_the_v1_lines(self):
+        _, result = self.run_probe()
+        lines = self.stdout_lines
+        self.assertEqual(len(lines), 14)
+        self.assertEqual(lines[0], "[PASS] single_leading_zero %dms ok" % result["cases"][0]["latency_ms"])
+        self.assertEqual(lines[10], "[PASS] ambiguous_tool_pick %dms ok" % result["cases"][10]["latency_ms"])
+        self.assertEqual(lines[11], "[PASS] forced_vs_auto_canary n/a ok")
+        self.assertEqual(lines[12], "Verdict: PASS 12/12 (auto_tool_pass_rate 100.0)")
+        self.assertEqual(lines[13], "Wrote %s" % self.out)
+        self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_one_trial_at_the_default_temperature_omits_the_key(self):
+        code, result = self.run_probe(["--temperature", "default"])
+        self.assertEqual(code, 0)
+        self.assertEqual(result["measurement_mode"], LEGACY_MODE)
+        self.assertEqual((result["trials_per_case"], result["temperature_mode"]), (1, "default"))
+        self.assertEqual(len(self.server.recorder.requests), 12)
+        for r in self.server.recorder.requests:
+            self.assertNotIn("temperature", r["body"])
+            self.assertNotIn(b'"temperature"', r["raw"])
+
+
+class ProbePassPowThreeTests(_ProbeTestBase):
+    """The CLI defaults (no legacy flags) are pass^3 at the server's own temperature."""
+
+    MODE = "pass"
+    LEGACY_FLAGS = ()
+    SKIPPED_TRIAL_REASON = "auto passed on this phrasing; forced run not needed"
+
+    def test_every_case_passes_three_of_three(self):
+        code, result = self.run_probe()
+        self.assertEqual(code, 0)
+        self.assertEqual(result["verdict"], "PASS")
+        self.assertEqual((result["passed_cases"], result["total_cases"]), (12, 12))
+        self.assertEqual([c["case_id"] for c in result["cases"]], CASE_IDS)
+        for case, record in zip(probe.CASES[:-1], result["cases"]):
+            self.assertIs(record["passed"], True, case.case_id)
+            self.assertEqual((record["trials_passed"], record["trials_total"]), (3, 3), case.case_id)
+            self.assertEqual(record["reason"], "ok (3/3)", case.case_id)
+            self.assertEqual(set(record), set(CASE_KEYS) | set(TRIAL_KEYS), case.case_id)  # no raw_content_preview
+            self.assertEqual([t["trial"] for t in record["trial_results"]], [1, 2, 3], case.case_id)
+            self.assertEqual([t["prompt"] for t in record["trial_results"]], list(case.user_prompts), case.case_id)
+            for trial in record["trial_results"]:
+                self.assertEqual(set(trial), set(TRIAL_ENTRY_KEYS), trial)
+                self.assertIs(trial["passed"], True, trial)
+                self.assertEqual(trial["reason"], "ok", trial)
+                self.assertIsInstance(trial["latency_ms"], int, trial)
+                self.assertGreaterEqual(trial["latency_ms"], 0, trial)
+
+    def test_requests_arrive_case_by_case_in_trial_order(self):
+        self.run_probe()
+        requests = self.server.recorder.requests
+        self.assertEqual(len(requests), 36)  # 10 single-turn cases x 3 trials + 3 multi-turn trials x 2 turns
+        self.assertEqual(self.server.recorder.user_prompts(), expected_prompt_sequence(3))
+        self.assertEqual([r["body"]["tool_choice"] for r in requests], ["auto"] * 36)  # the skipped canary sends nothing
+
+    def test_latency_and_tokens_are_per_trial_means(self):
+        _, result = self.run_probe()
+        for record in result["cases"][:-1]:
+            latencies = [t["latency_ms"] for t in record["trial_results"]]
+            self.assertEqual(record["latency_ms"], int(round(sum(latencies) / len(latencies))), record["case_id"])
+        single = self.case(result, "single_leading_zero")
+        self.assertEqual((single["prompt_tokens"], single["completion_tokens"]), (120, 30))
+        multi = self.case(result, "multi_turn_roundtrip")
+        self.assertEqual((multi["prompt_tokens"], multi["completion_tokens"]), (240, 60))  # both turns summed, per trial
+
+    def test_top_level_pass_pow_k_fields(self):
+        _, result = self.run_probe()
+        self.assertEqual(list(result), list(probe.TOP_LEVEL_KEYS))
+        self.assertEqual(result["measurement_mode"], PASS_POW_MODE)
+        self.assertEqual(result["trials_per_case"], 3)
+        self.assertEqual(result["temperature_mode"], "default")
+        self.assertEqual(result["auto_tool_pass_rate"], 100.0)
+        self.assertEqual(result["pass_pow_k_rate"], result["auto_tool_pass_rate"])
+        self.assertEqual(result["single_trial_pass_rate"], 100.0)
+        self.assertIsNone(result["forced_fallback_passed"])
+        self.assertEqual(
+            result["diagnosis"],
+            "12/12 cases passed (36/36 trials). Every case passed under tool_choice=auto, so the forced "
+            "tool_choice=required fallback was not needed.",
+        )
+
+    def test_skipped_canary_mirrors_case_one_without_a_request(self):
+        _, result = self.run_probe()
+        first = self.case(result, "single_leading_zero")
+        canary = self.case(result, "forced_vs_auto_canary")
+        self.assertEqual(canary["category"], "canary")
+        self.assertIs(canary["passed"], True)
+        self.assertEqual(canary["reason"], "ok")
+        self.assertIs(canary["skipped_auto_passed"], True)
+        self.assertIsNone(canary["forced_fallback_passed"])
+        self.assertIsNone(canary["latency_ms"])  # skipped canary makes no request
+        self.assertIsNone(canary["prompt_tokens"])
+        self.assertIsNone(canary["completion_tokens"])
+        self.assertEqual((canary["trials_passed"], canary["trials_total"]), (3, 3))
+        self.assertEqual(canary["trial_results"], [
+            {"trial": number, "prompt": prompt, "passed": True, "latency_ms": None, "reason": self.SKIPPED_TRIAL_REASON}
+            for number, prompt in enumerate(EXPECTED_PROMPTS["single_leading_zero"], 1)
+        ])
+        self.assertEqual([(t["trial"], t["prompt"]) for t in canary["trial_results"]],
+                         [(t["trial"], t["prompt"]) for t in first["trial_results"]])
+        self.assertEqual(set(canary), set(CASE_KEYS) | set(TRIAL_KEYS) | set(CANARY_KEYS))
+        self.assertFalse(any(r["body"]["tool_choice"] != "auto" for r in self.server.recorder.requests))
+
+    def test_console_shows_the_tally_and_the_pass_pow_k_summary(self):
+        _, result = self.run_probe()
+        lines = self.stdout_lines
+        self.assertEqual(len(lines), 14)
+        self.assertEqual(lines[0], "[PASS] single_leading_zero (3/3) avg %dms ok" % result["cases"][0]["latency_ms"])
+        for line, record in zip(lines[:11], result["cases"][:11]):
+            self.assertRegex(line, r"^\[PASS\] %s \(3/3\) avg \d+ms ok$" % record["case_id"])
+        self.assertEqual(lines[11], "[PASS] forced_vs_auto_canary (3/3) n/a ok")
+        self.assertEqual(lines[12], "Verdict: PASS 12/12 (pass^3 100.0%, trial-level 100.0%, temp=default)")
+        self.assertEqual(lines[13], "Wrote %s" % self.out)
+        self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_json_mode_prints_the_result_and_moves_the_console_to_stderr(self):
+        code, result = self.run_probe(["--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(self.stdout.getvalue()), result)
+        self.assertEqual(self.stderr.getvalue().splitlines()[-2:],
+                         ["Verdict: PASS 12/12 (pass^3 100.0%, trial-level 100.0%, temp=default)", "Wrote %s" % self.out])
+
+
+class ProbePassPowStrictGradingTests(_ProbeTestBase):
+    """Strict pass^k: one failed phrasing out of three fails the whole case."""
+
+    MODE = "enum_high_v2"
+    LEGACY_FLAGS = ()
+    FAIL_REASON = 'priority is "high", expected "urgent" (the highest level offered)'
+
+    def test_the_case_fails_with_two_of_three_trials(self):
+        code, result = self.run_probe()
+        self.assertEqual(code, 2)
+        enum = self.case(result, "enum_strict")
+        self.assertIs(enum["passed"], False)
+        self.assertEqual((enum["trials_passed"], enum["trials_total"]), (2, 3))
+        self.assertEqual(enum["reason"], "2/3 trials passed; first failure (trial 2): " + self.FAIL_REASON)
+        self.assertEqual([t["passed"] for t in enum["trial_results"]], [True, False, True])
+        self.assertEqual([t["reason"] for t in enum["trial_results"]], ["ok", self.FAIL_REASON, "ok"])
+        failed = enum["trial_results"][1]
+        self.assertEqual(set(failed), set(TRIAL_ENTRY_KEYS) | {"raw_content_preview"}, failed)
+        self.assertEqual(enum["raw_content_preview"], failed["raw_content_preview"])  # the first failed trial's
+        for passed in (enum["trial_results"][0], enum["trial_results"][2]):
+            self.assertEqual(set(passed), set(TRIAL_ENTRY_KEYS), passed)
+        for record in result["cases"]:
+            if record["case_id"] not in ("enum_strict", "forced_vs_auto_canary"):
+                self.assertEqual((record["trials_passed"], record["trials_total"]), (3, 3), record["case_id"])
+
+    def test_the_case_rate_and_the_trial_rate_diverge(self):
+        code, result = self.run_probe()
+        self.assertEqual(code, 2)
+        self.assertEqual(result["verdict"], "PARTIAL")
+        self.assertEqual((result["passed_cases"], result["total_cases"]), (11, 12))
+        self.assertEqual(result["auto_tool_pass_rate"], 91.7)
+        self.assertEqual(result["pass_pow_k_rate"], 91.7)
+        self.assertEqual(result["single_trial_pass_rate"], 97.2)  # 35 of 36 trials; the skipped canary is 3 of 3
+        self.assertIsNone(result["forced_fallback_passed"])
+
+    def test_console_and_diagnosis_name_the_failed_trial(self):
+        _, result = self.run_probe()
+        enum = self.case(result, "enum_strict")
+        self.assertEqual(self.stdout_lines[4], "[FAIL] enum_strict (2/3) avg %dms trial 2: %s" % (enum["latency_ms"], self.FAIL_REASON))
+        self.assertEqual(self.stdout_lines[12], "Verdict: PARTIAL 11/12 (pass^3 91.7%, trial-level 97.2%, temp=default)")
+        self.assertEqual(
+            result["diagnosis"],
+            "11/12 cases passed (35/36 trials). Failed: enum_strict. First failure: enum_strict: 2/3 trials passed; "
+            "first failure (trial 2): %s." % self.FAIL_REASON,
+        )
+
+
+# ----------------------------------------------------------------------------------------------
+# The canary under pass^3: it replays the FIRST phrasing of case 1 that failed under auto
+# ----------------------------------------------------------------------------------------------
+class ProbeCanaryReplaysFirstFailedPhrasingTests(_ProbeTestBase):
+    """Case 1 breaks only on its second phrasing: the forced run replays exactly that phrasing."""
+
+    MODE = "leak_v2"
+    LEGACY_FLAGS = ()
+    SECOND = EXPECTED_PROMPTS["single_leading_zero"][1]
+    AUTO_REASON = "2/3 trials passed; first failure (trial 2): no tool_calls under tool_choice=auto"
+
+    def test_case_one_fails_only_its_second_trial(self):
+        code, result = self.run_probe()
+        self.assertEqual(code, 2)
+        first = self.case(result, "single_leading_zero")
+        self.assertIs(first["passed"], False)
+        self.assertEqual((first["trials_passed"], first["trials_total"]), (2, 3))
+        self.assertEqual(first["reason"], self.AUTO_REASON)
+        self.assertEqual([t["passed"] for t in first["trial_results"]], [True, False, True])
+        self.assertEqual(first["trial_results"][1]["raw_content_preview"], LEAK)
+        self.assertEqual(first["raw_content_preview"], LEAK)  # the auto run's raw content of that trial
+
+    def test_exactly_one_required_request_replays_the_second_phrasing(self):
+        self.run_probe()
+        requests = self.server.recorder.requests
+        required = [r["body"] for r in requests if r["body"]["tool_choice"] == "required"]
+        self.assertEqual(len(required), 1)
+        self.assertEqual([m["role"] for m in required[0]["messages"]], ["system", "user"])
+        self.assertEqual(required[0]["messages"][-1]["content"], self.SECOND)
+        self.assertEqual(sorted(t["function"]["name"] for t in required[0]["tools"]), sorted(["set_alarm", "get_time", "get_weather"]))
+        self.assertEqual(len(requests), 37)  # the 36 auto requests plus the one forced replay
+        self.assertEqual([r["body"]["tool_choice"] for r in self.server.recorder.for_user_prompt(self.SECOND)], ["auto", "required"])
+
+    def test_canary_record_carries_the_replayed_trial(self):
+        _, result = self.run_probe()
+        canary = self.case(result, "forced_vs_auto_canary")
+        self.assertIs(canary["passed"], True)
+        self.assertEqual(canary["reason"], "ok")
+        self.assertIs(canary["skipped_auto_passed"], False)
+        self.assertIs(canary["forced_fallback_passed"], True)
+        self.assertIs(result["forced_fallback_passed"], True)
+        self.assertEqual(canary["auto_reason"], self.AUTO_REASON)
+        self.assertEqual((canary["trials_passed"], canary["trials_total"]), (1, 1))
+        self.assertIsInstance(canary["latency_ms"], int)
+        self.assertEqual((canary["prompt_tokens"], canary["completion_tokens"]), (120, 30))
+        self.assertEqual(canary["trial_results"], [
+            {"trial": 2, "prompt": self.SECOND, "passed": True, "latency_ms": canary["latency_ms"], "reason": "ok"}
+        ])
+        self.assertEqual(canary["raw_content_preview"], LEAK)  # the AUTO run's raw content, not the forced answer
+        self.assertEqual(set(canary), set(CASE_KEYS) | set(TRIAL_KEYS) | set(CANARY_KEYS) | {"auto_reason", "raw_content_preview"})
+
+    def test_verdict_rates_and_diagnosis(self):
+        code, result = self.run_probe()
+        self.assertEqual(code, 2)
+        self.assertEqual(result["verdict"], "PARTIAL")
+        self.assertEqual((result["passed_cases"], result["total_cases"]), (11, 12))
+        self.assertEqual(result["pass_pow_k_rate"], 91.7)
+        self.assertEqual(result["single_trial_pass_rate"], 97.1)  # 33 of 34 trials: the forced canary owes only one
+        self.assertEqual(
+            result["diagnosis"],
+            "11/12 cases passed (33/34 trials). Failed: single_leading_zero. First failure: single_leading_zero: %s. "
+            "tool_choice=required produced a valid set_alarm call (forced_fallback_passed=true): the break is silent under auto."
+            % self.AUTO_REASON,
+        )
+
+    def test_console_lines(self):
+        _, result = self.run_probe()
+        first = self.case(result, "single_leading_zero")
+        canary = self.case(result, "forced_vs_auto_canary")
+        lines = self.stdout_lines
+        self.assertEqual(lines[0], "[FAIL] single_leading_zero (2/3) avg %dms trial 2: no tool_calls under tool_choice=auto" % first["latency_ms"])
+        self.assertEqual(lines[11], "[PASS] forced_vs_auto_canary (1/1) avg %dms ok" % canary["latency_ms"])
+        self.assertEqual(lines[12], "Verdict: PARTIAL 11/12 (pass^3 91.7%, trial-level 97.1%, temp=default)")
+
+
+class ProbeCanaryFirstOfSeveralFailuresTests(_ProbeTestBase):
+    """The second and third phrasings both break: the forced run still replays the first failure."""
+
+    MODE = "leak_v2_v3"
+    LEGACY_FLAGS = ()
+
+    def test_the_first_of_two_failures_is_replayed(self):
+        code, result = self.run_probe()
+        self.assertEqual(code, 2)
+        first = self.case(result, "single_leading_zero")
+        self.assertEqual((first["trials_passed"], first["trials_total"]), (1, 3))
+        self.assertEqual([t["passed"] for t in first["trial_results"]], [True, False, False])
+        self.assertEqual(first["reason"], "1/3 trials passed; first failure (trial 2): no tool_calls under tool_choice=auto")
+        canary = self.case(result, "forced_vs_auto_canary")
+        self.assertIs(canary["passed"], True)
+        self.assertEqual(canary["auto_reason"], first["reason"])
+        self.assertEqual([(t["trial"], t["prompt"]) for t in canary["trial_results"]], [(2, EXPECTED_PROMPTS["single_leading_zero"][1])])
+        required = [r["body"] for r in self.server.recorder.requests if r["body"]["tool_choice"] == "required"]
+        self.assertEqual([b["messages"][-1]["content"] for b in required], [EXPECTED_PROMPTS["single_leading_zero"][1]])
+        self.assertEqual(result["single_trial_pass_rate"], 94.1)  # 32 of 34 trials
+
+
+class ProbeLeadingZeroPassPowTests(_ProbeTestBase):
+    """Every phrasing loses the leading zero: the first failure is trial 1, so phrasing 1 is replayed."""
+
+    MODE = "leading_zero"
+    LEGACY_FLAGS = ()
+
+    def test_the_forced_run_replays_phrasing_one(self):
+        code, result = self.run_probe()
+        self.assertEqual(code, 2)
+        first = self.case(result, "single_leading_zero")
+        self.assertEqual((first["trials_passed"], first["trials_total"]), (0, 3))
+        self.assertEqual(first["reason"], "0/3 trials passed; first failure (trial 1): expected time \"08:00\", got \"8:00\" (leading zero lost)")
+        canary = self.case(result, "forced_vs_auto_canary")
+        self.assertIs(canary["forced_fallback_passed"], True)
+        self.assertEqual((canary["trials_passed"], canary["trials_total"]), (1, 1))
+        self.assertEqual([(t["trial"], t["prompt"]) for t in canary["trial_results"]], [(1, EXPECTED_PROMPTS["single_leading_zero"][0])])
+        required = [r["body"] for r in self.server.recorder.requests if r["body"]["tool_choice"] == "required"]
+        self.assertEqual([b["messages"][-1]["content"] for b in required], [EXPECTED_PROMPTS["single_leading_zero"][0]])
+        self.assertEqual((result["verdict"], result["passed_cases"], result["single_trial_pass_rate"]), ("PARTIAL", 11, 91.2))
+
+
+class ProbeTrialCyclingTests(_ProbeTestBase):
+    """--trials past the phrasing count cycles back to the first phrasing."""
+
+    MODE = "pass"
+    LEGACY_FLAGS = ()
+
+    def test_five_trials_send_phrasings_1_2_3_1_2(self):
+        code, result = self.run_probe(["--trials", "5"])
+        self.assertEqual(code, 0)
+        self.assertEqual((result["measurement_mode"], result["trials_per_case"]), (PASS_POW_MODE, 5))
+        for case, record in zip(probe.CASES[:-1], result["cases"]):
+            self.assertEqual((record["trials_passed"], record["trials_total"]), (5, 5), case.case_id)
+            self.assertEqual(record["reason"], "ok (5/5)", case.case_id)
+            self.assertEqual([t["trial"] for t in record["trial_results"]], [1, 2, 3, 4, 5], case.case_id)
+            self.assertEqual([t["prompt"] for t in record["trial_results"]], [case.user_prompts[i % 3] for i in range(5)], case.case_id)
+        self.assertEqual(len(self.server.recorder.requests), 60)
+        self.assertEqual(self.server.recorder.user_prompts(), expected_prompt_sequence(5))
+        canary = self.case(result, "forced_vs_auto_canary")
+        self.assertEqual((canary["trials_passed"], canary["trials_total"]), (5, 5))
+        self.assertEqual([t["prompt"] for t in canary["trial_results"]], [probe.CASES[0].prompt_for_trial(n) for n in range(1, 6)])
+        self.assertEqual(self.stdout_lines[12], "Verdict: PASS 12/12 (pass^5 100.0%, trial-level 100.0%, temp=default)")
+
+    def test_two_trials_use_the_first_two_phrasings(self):
+        code, result = self.run_probe(["--trials", "2"])
+        self.assertEqual(code, 0)
+        self.assertEqual((result["measurement_mode"], result["trials_per_case"]), (PASS_POW_MODE, 2))
+        for case, record in zip(probe.CASES[:-1], result["cases"]):
+            self.assertEqual((record["trials_passed"], record["trials_total"]), (2, 2), case.case_id)
+            self.assertEqual(record["reason"], "ok (2/2)", case.case_id)
+            self.assertEqual([t["prompt"] for t in record["trial_results"]], list(case.user_prompts[:2]), case.case_id)
+        self.assertEqual(len(self.server.recorder.requests), 24)
+        self.assertEqual(self.server.recorder.user_prompts(), expected_prompt_sequence(2))
+        self.assertEqual(self.stdout_lines[0], "[PASS] single_leading_zero (2/2) avg %dms ok" % result["cases"][0]["latency_ms"])
+
+
+class ProbeTemperatureTests(_ProbeTestBase):
+    """--temperature: the default leaves the key out of the request body; a number goes in as a float."""
+
+    MODE = "pass"
+    LEGACY_FLAGS = ()
+
+    def sent(self, *extra_args):
+        """(result, temperature of every request body, raw bytes of every request) after one passing run.
+
+        Only this run's requests are returned: the mock server's recorder spans the whole test.
+        """
+        seen = len(self.server.recorder.requests)
+        code, result = self.run_probe(extra_args)
+        self.assertEqual(code, 0, extra_args)
+        requests = self.server.recorder.requests[seen:]
+        return result, [r["body"].get("temperature") for r in requests], [r["raw"] for r in requests]
+
+    def test_the_default_omits_temperature_from_every_request(self):
+        result, values, raws = self.sent()
+        self.assertEqual(len(values), 36)
+        self.assertEqual(values, [None] * 36)
+        for raw in raws:
+            self.assertNotIn(b'"temperature"', raw)
+        self.assertEqual(result["temperature_mode"], "default")
+
+    def test_the_server_default_spellings_omit_it_too(self):
+        for word in ("default", "DEFAULT", "Server", "none", "NoNe"):
+            result, values, raws = self.sent("--trials", "1", "--temperature", word)
+            self.assertEqual(values, [None] * 12, word)
+            for raw in raws:
+                self.assertNotIn(b'"temperature"', raw, word)
+            self.assertEqual(result["temperature_mode"], "default", word)
+
+    def test_temperature_0_is_sent_as_0_0(self):
+        result, values, raws = self.sent("--temperature", "0")
+        self.assertEqual(values, [0.0] * 36)
+        self.assertTrue(all(isinstance(value, float) for value in values))
+        for raw in raws:
+            self.assertIn(b'"temperature": 0.0', raw)
+        self.assertIsInstance(result["temperature_mode"], float)
+        self.assertEqual(result["temperature_mode"], 0.0)
+
+    def test_temperature_0_7_is_sent(self):
+        result, values, raws = self.sent("--temperature", "0.7")
+        self.assertEqual(values, [0.7] * 36)
+        for raw in raws:
+            self.assertIn(b'"temperature": 0.7', raw)
+        self.assertEqual(result["temperature_mode"], 0.7)
+        self.assertEqual(self.stdout_lines[12], "Verdict: PASS 12/12 (pass^3 100.0%, trial-level 100.0%, temp=0.7)")
+
+    def test_invalid_values_exit_1_and_write_no_file(self):
+        for bad in ("abc", "-0.1", "nan", "inf", "-1", "1e999", ""):
+            code, result = self.run_probe(["--temperature", bad])
+            self.assertEqual(code, 1, bad)
+            self.assertIsNone(result, bad)
+            self.assertFalse(self.out.exists(), bad)
+            self.assertIn("--temperature", self.stderr.getvalue(), bad)
+            self.assertIn(repr(bad), self.stderr.getvalue(), bad)
+            self.assertEqual(self.stdout.getvalue(), "", bad)
+        self.assertEqual(self.server.recorder.requests, [])  # rejected before any request was sent
+
+    def test_parse_temperature(self):
+        self.assertIsNone(probe.parse_temperature(None))
+        for word in ("default", "DEFAULT", "Server", "none", "  default  "):
+            self.assertIsNone(probe.parse_temperature(word), word)
+        for text, value in (("0", 0.0), (" 0.5 ", 0.5), ("0.7", 0.7), ("2", 2.0), ("1e-1", 0.1)):
+            self.assertIsInstance(probe.parse_temperature(text), float, text)
+            self.assertEqual(probe.parse_temperature(text), value, text)
+        for bad in ("nan", "inf", "-inf", "infinity", "-1", "-0.1", "abc", "", "0x1"):
+            with self.assertRaises(probe.UsageError, msg=bad) as cm:
+                probe.parse_temperature(bad)
+            self.assertIn("--temperature", str(cm.exception), bad)
+            self.assertIn(repr(bad), str(cm.exception), bad)
+
+    def test_chat_once_sends_temperature_only_when_given(self):
+        tools = [probe.TOOL_SPECS[name] for name in ("set_alarm", "get_time", "get_weather")]
+        messages = [{"role": "user", "content": EXPECTED_PROMPTS["single_leading_zero"][0]}]
+
+        def sent(**kwargs):
+            before = len(self.server.recorder.requests)
+            turn = probe.chat_once(self.server.base_url, "test-model", messages, tools, "auto", 64, timeout=10, **kwargs)
+            self.assertTrue(turn.ok, turn.reason)
+            return self.server.recorder.requests[before]
+
+        for kwargs in ({}, {"temperature": None}):
+            request = sent(**kwargs)
+            self.assertNotIn("temperature", request["body"], kwargs)
+            self.assertNotIn(b'"temperature"', request["raw"], kwargs)
+        for value in (0, 0.7):
+            request = sent(temperature=value)
+            self.assertEqual(request["body"]["temperature"], value)
+            self.assertIn(b'"temperature": ' + json.dumps(value).encode("ascii"), request["raw"])
+
+
+class ProbeTrialValidationTests(_ProbeTestBase):
+    """--trials must be a positive integer; anything else is a usage error before a request is sent."""
+
+    MODE = "pass"
+    LEGACY_FLAGS = ()
+
+    def assert_rejected(self, code, result, bad):
+        self.assertEqual(code, 1, bad)
+        self.assertIsNone(result, bad)
+        self.assertFalse(self.out.exists(), bad)
+        self.assertEqual(self.stdout.getvalue(), "", bad)
+        self.assertIn("--trials", self.stderr.getvalue(), bad)
+        self.assertEqual(self.server.recorder.requests, [], bad)
+
+    def test_zero_and_negative_trial_counts_are_usage_errors(self):
+        for bad in ("0", "-1", "-5"):
+            code, result = self.run_probe(["--trials", bad])
+            self.assert_rejected(code, result, bad)
+            self.assertIn("--trials must be a positive integer", self.stderr.getvalue(), bad)
+
+    def test_a_non_integer_trials_is_an_argparse_error(self):
+        code, result = self.run_probe(["--trials", "x"])
+        self.assert_rejected(code, result, "x")
+        self.assertIn("argument --trials: invalid int value: 'x'", self.stderr.getvalue())
+        self.assertIn("usage:", self.stderr.getvalue())
+
+    def test_zero_trials_is_rejected_even_for_a_dry_run(self):
+        with contextlib.redirect_stdout(self.stdout), contextlib.redirect_stderr(self.stderr):
+            for argv in (["--dry-run", "--trials", "0"], ["--dry-run", "--json", "--trials", "0"]):
+                self.assertEqual(probe.main(argv), 1, argv)
+        self.assertEqual(self.stdout.getvalue(), "")  # neither the text table nor the JSON catalog
+        self.assertEqual(self.stderr.getvalue().count("--trials must be a positive integer"), 2)
+
+
+class ProbeUnreachableServerTests(NoNetworkTestCase):
+    """A closed loopback port: one refused request, then every remaining trial is owed and not attempted."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name) / "result.json"
+        # Bind to port 0 to be handed a free loopback port, then release it: nothing listens there.
+        spare = socket.socket()
+        self.addCleanup(spare.close)
+        spare.bind(("127.0.0.1", 0))
+        self.port = spare.getsockname()[1]
+        spare.close()
+
+    def run_unreachable(self, *extra_args):
+        """Run the CLI against the closed port; returns (exit code, result or None, urls urllib was asked to open)."""
+        guarded_urlopen = urllib.request.urlopen  # the loopback guard NoNetworkTestCase installed
+        opened = []
+
+        def counting_urlopen(url, *args, **kwargs):
+            opened.append(url.full_url if isinstance(url, urllib.request.Request) else url)
+            return guarded_urlopen(url, *args, **kwargs)
+
+        argv = ["--base-url", "http://127.0.0.1:%d/v1" % self.port, "--model", "test-model", "--out", str(self.out), "--timeout", "5"]
+        with mock.patch("urllib.request.urlopen", counting_urlopen), contextlib.redirect_stdout(self.stdout), \
+                contextlib.redirect_stderr(self.stderr):
+            code = probe.main(argv + list(extra_args))
+        result = json.loads(self.out.read_text(encoding="utf-8")) if self.out.exists() else None
+        return code, result, opened
+
+    def test_pass_pow_3_owes_every_trial_after_one_refused_request(self):
+        code, result, opened = self.run_unreachable()
+        self.assertEqual(code, 1)
+        self.assertIsNotNone(result)  # the result file is still written
+        self.assertEqual(opened, ["http://127.0.0.1:%d/v1/chat/completions" % self.port])  # once known, nothing else is sent
+        self.assertEqual((result["verdict"], result["passed_cases"], result["total_cases"]), ("FAIL", 0, 12))
+        self.assertEqual((result["pass_pow_k_rate"], result["single_trial_pass_rate"]), (0.0, 0.0))
+        self.assertEqual((result["measurement_mode"], result["trials_per_case"]), (PASS_POW_MODE, 3))
+        for record in result["cases"][:-1]:
+            self.assertIs(record["passed"], False, record["case_id"])
+            self.assertEqual((record["trials_passed"], record["trials_total"]), (0, 3), record["case_id"])
+            self.assertEqual(set(record), set(CASE_KEYS) | set(TRIAL_KEYS) | {"raw_content_preview"}, record["case_id"])
+        # The first case did send its trial 1, the request that proved the server unreachable ...
+        first = result["cases"][0]
+        self.assertEqual([t["trial"] for t in first["trial_results"]], [1])
+        trial_reason = first["trial_results"][0]["reason"]
+        self.assertTrue(trial_reason.startswith("request error: "), trial_reason)
+        self.assertEqual(first["reason"], "0/3 trials passed; first failure (trial 1): " + trial_reason)
+        # ... every later case never ran and still owes all three of its trials.
+        for record in result["cases"][1:-1]:
+            self.assertEqual(record["trial_results"], [], record["case_id"])
+            self.assertIsNone(record["latency_ms"], record["case_id"])
+            self.assertTrue(record["reason"].startswith("request error: "), record["case_id"])
+            self.assertTrue(record["reason"].endswith("; not attempted (server unreachable)"), record["reason"])
+        canary = result["cases"][-1]
+        self.assertIs(canary["skipped_auto_passed"], False)
+        self.assertIsNone(canary["forced_fallback_passed"])
+        self.assertEqual((canary["trials_passed"], canary["trials_total"]), (0, 1))
+        self.assertEqual(canary["trial_results"], [])
+        self.assertEqual(canary["reason"], result["cases"][1]["reason"])  # the forced run was not attempted either
+        self.assertEqual(canary["auto_reason"], first["reason"])
+        self.assertIn("0/12 cases passed (0/34 trials).", result["diagnosis"])
+        self.assertIn("No response from the server", self.stderr.getvalue())
+        self.assertEqual(self.stdout.getvalue().splitlines()[-2], "Verdict: FAIL 0/12 (pass^3 0.0%, trial-level 0.0%, temp=default)")
+
+
+class ProbeKeyScrubbingPassPowTests(_ProbeTestBase):
+    """A server that echoes the key on every request cannot get it into a pass^3 record or onto the console."""
+
+    MODE = "echo_key"
+    LEGACY_FLAGS = ()
+    SECRET = "sk-test-SECRET-0123456789"
+    SCRUBBED_ECHO = "server debug echo: Bearer [REDACTED]"
+
+    def run_with_key(self):
+        # The free-text source note quotes the key on purpose: the whole-record scrub must catch it there, where the
+        # per-case reasons and previews (scrubbed where they are built) never see it.
+        with mock.patch.dict(os.environ, {"LTB_TEST_KEY": self.SECRET}):
+            return self.run_probe(["--key-env", "LTB_TEST_KEY", "--source-note", "probed with %s" % self.SECRET])
+
+    def test_every_request_carries_the_key_but_no_output_does(self):
+        code, result = self.run_with_key()
+        self.assertEqual(code, 2)
+        self.assertTrue(all(r["authorization"] == "Bearer %s" % self.SECRET for r in self.server.recorder.requests))
+        blob = self.out.read_text(encoding="utf-8")
+        for name, stream in (("file", blob), ("stdout", self.stdout.getvalue()), ("stderr", self.stderr.getvalue()),
+                             ("record", json.dumps(result, ensure_ascii=False))):
+            self.assertNotIn(self.SECRET, stream, name)
+        self.assertEqual(result["source_note"], "probed with [REDACTED]")  # user-supplied text is scrubbed as well
+        self.assertIn(self.SCRUBBED_ECHO, blob)
+        self.assertNotIn("\u2014", blob)
+
+    def test_failed_trials_carry_a_scrubbed_preview(self):
+        _, result = self.run_with_key()
+        first = self.case(result, "single_leading_zero")
+        self.assertEqual([t["passed"] for t in first["trial_results"]], [False, False, False])
+        for trial in first["trial_results"]:
+            self.assertEqual(trial["raw_content_preview"], self.SCRUBBED_ECHO)  # "[REDACTED]" inside a trial_results entry
+        self.assertEqual(first["raw_content_preview"], self.SCRUBBED_ECHO)
+        previews = [t["raw_content_preview"] for record in result["cases"][:-1] for t in record["trial_results"] if not t["passed"]]
+        self.assertEqual(len(previews), 30)  # 10 tool cases and restraint_math fail all 3 trials; restraint_chat_zh passes
+        self.assertEqual(set(previews), {self.SCRUBBED_ECHO})
+
+    def test_the_canary_preview_is_the_scrubbed_auto_echo(self):
+        code, result = self.run_with_key()
+        canary = self.case(result, "forced_vs_auto_canary")
+        self.assertIs(canary["forced_fallback_passed"], False)
+        self.assertEqual(canary["raw_content_preview"], self.SCRUBBED_ECHO)
+        self.assertEqual(canary["auto_reason"], "0/3 trials passed; first failure (trial 1): no tool_calls under tool_choice=auto")
+        self.assertEqual((canary["trials_passed"], canary["trials_total"]), (0, 1))
+        self.assertEqual(canary["reason"], "no tool_calls under tool_choice=required")
+        required = [r for r in self.server.recorder.requests if r["body"]["tool_choice"] == "required"]
+        self.assertEqual(len(required), 1)
+        self.assertEqual(required[0]["authorization"], "Bearer %s" % self.SECRET)
+        self.assertNotIn(self.SECRET, self.stdout.getvalue())
+
+
 class ProbeCheckerUnitTests(NoNetworkTestCase):
     """Direct checks of the per-case validators (pure functions, no server)."""
 
@@ -957,6 +1768,173 @@ class ProbeCheckerUnitTests(NoNetworkTestCase):
         self.assertIn("not needed", probe.build_diagnosis([{"case_id": "a", "category": "single", "passed": True, "reason": "ok"}]))
 
 
+class CasePhrasingUnitTests(NoNetworkTestCase):
+    """Case.user_prompts: three phrasings per case, the first one being the v1 prompt."""
+
+    @staticmethod
+    def build(prompt, **kwargs):
+        return probe.Case("case_id", "single", ["set_alarm"], "system prompt", prompt, "description", "catches", **kwargs)
+
+    def test_every_case_has_three_distinct_non_empty_phrasings(self):
+        self.assertEqual([c.case_id for c in probe.CASES], CASE_IDS)
+        for case in probe.CASES:
+            self.assertIsInstance(case.user_prompts, tuple, case.case_id)
+            self.assertEqual(len(case.user_prompts), 3, case.case_id)
+            self.assertEqual(len(set(case.user_prompts)), 3, case.case_id)
+            for prompt in case.user_prompts:
+                self.assertIsInstance(prompt, str, case.case_id)
+                self.assertTrue(prompt.strip(), case.case_id)
+
+    def test_every_phrasing_is_the_briefs_verbatim(self):
+        self.assertEqual([(c.case_id, c.user_prompts) for c in probe.CASES[:11]], list(EXPECTED_PROMPTS.items()))
+        self.assertEqual(probe.CASES[-1].user_prompts, EXPECTED_PROMPTS["single_leading_zero"])  # the canary shares case 1's
+        self.assertEqual(probe.CASES[-1].user_prompt, probe.CASES[0].user_prompt)
+
+    def test_the_first_phrasing_is_the_read_only_v1_user_prompt(self):
+        self.assertEqual([c.user_prompt for c in probe.CASES[:11]], [prompts[0] for prompts in EXPECTED_PROMPTS.values()])
+        for case in probe.CASES:
+            self.assertEqual(case.user_prompt, case.user_prompts[0], case.case_id)
+            with self.assertRaises(AttributeError, msg=case.case_id):
+                case.user_prompt = "another prompt"
+
+    def test_prompt_for_trial_cycles_through_the_phrasings(self):
+        for case in probe.CASES:
+            self.assertEqual([case.prompt_for_trial(n) for n in range(1, 8)], list(case.user_prompts) * 2 + [case.user_prompts[0]],
+                             case.case_id)
+
+    def test_legacy_constructor_forms_still_build_a_case(self):
+        self.assertEqual(self.build("one prompt").user_prompts, ("one prompt",))  # positional, the v1 form
+        self.assertEqual(self.build("one prompt").user_prompt, "one prompt")
+        keyword = probe.Case("case_id", "single", ["set_alarm"], "system prompt", user_prompt="one prompt", description="d", catches="c")
+        self.assertEqual(keyword.user_prompt, "one prompt")
+        self.assertEqual(self.build(("p1", "p2", "p3")).user_prompts, ("p1", "p2", "p3"))  # a tuple in place of the string
+        self.assertEqual(self.build(["p1", "p2", "p3"]).user_prompt, "p1")  # a list is accepted as well
+        self.assertEqual(self.build("p1", user_prompts=("p1", "p2", "p3")).user_prompts, ("p1", "p2", "p3"))  # both, agreeing
+        self.assertEqual(self.build(("p1", "p2"), user_prompts=["p1", "p2"]).prompt_for_trial(3), "p1")
+
+    def test_invalid_phrasings_raise_value_error(self):
+        for bad in ((), ("",), ("   ",), ("ok", ""), ("p1", "p1"), ("p1", "p2", "p1"), ("ok", None), [""], ""):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.build(bad)
+        with self.assertRaises(ValueError) as cm:
+            self.build("p1", user_prompts=("x", "y"))  # the v1 prompt must be the first phrasing
+        self.assertIn("differs", str(cm.exception))
+        with self.assertRaises(ValueError) as cm:
+            self.build(("p1", "p1"))
+        self.assertIn("distinct", str(cm.exception))
+        with self.assertRaises(ValueError) as cm:
+            self.build("p1", user_prompts=())  # reported as the empty phrasing list it is, not as an IndexError
+        self.assertIn("at least one", str(cm.exception))
+
+    def test_no_phrasing_contains_an_em_dash(self):
+        for case in probe.CASES:
+            for prompt in case.user_prompts:
+                self.assertNotIn("\u2014", prompt, case.case_id)
+
+
+class ProbePassPowUnitTests(NoNetworkTestCase):
+    """The pure helpers behind the pass^k protocol (no server)."""
+
+    @staticmethod
+    def records(tallies):
+        """One case record per (passed, trials passed, trials total); a total of None gives a legacy one-trial record."""
+        records = []
+        for index, (passed, passed_trials, total) in enumerate(tallies):
+            record = {"case_id": "case_%d" % index, "category": "single", "passed": passed, "reason": "ok" if passed else "failed"}
+            if total is not None:
+                record.update({"trials_passed": passed_trials, "trials_total": total, "trial_results": []})
+            records.append(record)
+        return records
+
+    @staticmethod
+    def result(cases, trials=1, temperature=None, **overrides):
+        fields = dict(
+            slug="slug", model_id="org/model:Q4_K_M", display_name="Model", variant_type="stock", engine="", quant="Q4_K_M",
+            draft_model="", hardware="", platform="apple-silicon", ram_gib=None, reasoning_effort="", forced_fallback_passed=None,
+            metrics={}, diagnosis="diagnosis", source_note="", evidence_url="",
+        )
+        fields.update(overrides)
+        return probe.build_result(cases, trials=trials, temperature=temperature, **fields)
+
+    def test_trial_tally_counts_a_legacy_record_as_one_trial(self):
+        self.assertEqual(probe.compute_trial_tally(self.records([(True, None, None)] * 12)), (12, 12))
+        self.assertEqual(probe.compute_trial_tally(self.records([(False, None, None)] * 12)), (0, 12))
+        self.assertEqual(probe.compute_trial_tally(self.records([(True, None, None)] * 3 + [(False, None, None)] * 9)), (3, 12))
+
+    def test_trial_tally_sums_every_record_and_a_case_that_never_ran_owes_its_trials(self):
+        self.assertEqual(probe.compute_trial_tally(self.records([(True, 3, 3)] * 10 + [(False, 2, 3), (True, 3, 3)])), (35, 36))
+        self.assertEqual(probe.compute_trial_tally(self.records([(False, 0, 3)] * 11 + [(False, 0, 1)])), (0, 34))
+        mixed = self.records([(True, 3, 3), (True, None, None), (False, 1, 3), (False, None, None), (True, 1, 1)])
+        self.assertEqual(probe.compute_trial_tally(mixed), (6, 9))
+        self.assertEqual(probe.compute_trial_tally([]), (0, 0))
+
+    def test_trial_rate_is_the_finer_look_at_the_same_cases(self):
+        self.assertEqual(probe.compute_trial_rate(self.records([(True, 3, 3)] * 10 + [(False, 2, 3), (True, 3, 3)])), 97.2)
+        self.assertEqual(probe.compute_trial_rate(self.records([(False, 0, 3)] * 11 + [(False, 0, 1)])), 0.0)
+        self.assertEqual(probe.compute_trial_rate(self.records([(True, 3, 3)] * 12)), 100.0)
+        legacy = self.records([(True, None, None)] * 3 + [(False, None, None)] * 9)
+        self.assertEqual(probe.compute_trial_rate(legacy), 25.0)  # with one trial per case it equals the case rate
+
+    def test_temperature_and_measurement_mode(self):
+        self.assertEqual(probe.temperature_mode(None), "default")
+        for value in (0, 0.7):
+            self.assertIsInstance(probe.temperature_mode(value), float)
+        self.assertEqual(probe.temperature_mode(0), 0.0)
+        self.assertEqual(probe.temperature_mode(0.7), 0.7)
+        self.assertEqual(probe.measurement_mode(1), LEGACY_MODE)
+        for trials in (2, 3, 5):
+            self.assertEqual(probe.measurement_mode(trials), PASS_POW_MODE, trials)
+        self.assertEqual((probe.DEFAULT_TRIALS, probe.DEFAULT_TEMPERATURE_MODE), (3, "default"))
+
+    def test_probe_config_keeps_the_positional_construction_and_defaults_to_pass_pow_3(self):
+        config = probe.ProbeConfig("http://127.0.0.1:8888/v1", "m", None, 256, "", 180.0)
+        self.assertEqual((config.trials, config.temperature), (3, None))
+        config = probe.ProbeConfig(
+            base_url="http://127.0.0.1:8888/v1", model="m", api_key="k", max_tokens=64, reasoning_effort="low", timeout=5.0,
+            trials=5, temperature=0.7,
+        )
+        self.assertEqual(
+            (config.base_url, config.model, config.api_key, config.max_tokens, config.reasoning_effort, config.timeout,
+             config.trials, config.temperature),
+            ("http://127.0.0.1:8888/v1", "m", "k", 64, "low", 5.0, 5, 0.7),
+        )
+
+    def test_build_result_defaults_to_the_legacy_protocol(self):
+        cases = self.records([(True, None, None)] * 12)
+        result = self.result(cases)
+        self.assertEqual(list(result), list(probe.TOP_LEVEL_KEYS))
+        self.assertEqual((result["measurement_mode"], result["trials_per_case"], result["temperature_mode"]), (LEGACY_MODE, 1, "default"))
+        self.assertEqual((result["verdict"], result["passed_cases"], result["total_cases"]), ("PASS", 12, 12))
+        self.assertEqual((result["auto_tool_pass_rate"], result["pass_pow_k_rate"], result["single_trial_pass_rate"]), (100.0, 100.0, 100.0))
+        self.assertIs(result["cases"], cases)  # the case records are passed through, never reshaped
+        self.assertEqual(result["tested_at"], date.today().isoformat())
+
+    def test_build_result_records_the_trials_and_the_temperature(self):
+        cases = self.records([(True, 3, 3)] * 10 + [(False, 2, 3), (True, 3, 3)])
+        result = self.result(cases, trials=3, temperature=0.0, tested_at="2026-12-23")
+        self.assertEqual((result["measurement_mode"], result["trials_per_case"], result["temperature_mode"]), (PASS_POW_MODE, 3, 0.0))
+        self.assertEqual((result["verdict"], result["passed_cases"], result["pass_pow_k_rate"]), ("PARTIAL", 11, 91.7))
+        self.assertEqual(result["single_trial_pass_rate"], 97.2)
+        self.assertEqual(result["tested_at"], "2026-12-23")
+
+    def test_build_diagnosis_adds_the_trial_tally_under_pass_pow_k(self):
+        passed = self.records([(True, 3, 3)] * 12)
+        tail = "Every case passed under tool_choice=auto, so the forced tool_choice=required fallback was not needed."
+        self.assertEqual(probe.build_diagnosis(passed), "12/12 cases passed. " + tail)
+        self.assertEqual(probe.build_diagnosis(passed, trials=3), "12/12 cases passed (36/36 trials). " + tail)
+        failed = self.records([(False, 1, 3)] + [(True, 3, 3)] * 10 + [(True, 1, 1)])
+        failed[0]["reason"] = "1/3 trials passed; first failure (trial 2): no tool_calls under tool_choice=auto"
+        head = "11/12 cases passed"
+        body = "Failed: case_0. First failure: case_0: 1/3 trials passed; first failure (trial 2): no tool_calls under tool_choice=auto."
+        self.assertEqual(probe.build_diagnosis(failed), "%s. %s" % (head, body))  # no tally for the one-prompt protocol
+        self.assertEqual(probe.build_diagnosis(failed, trials=3), "%s (32/34 trials). %s" % (head, body))
+        forced = probe.build_diagnosis(failed, forced_ran=True, forced_passed=True, trials=3)
+        self.assertTrue(forced.endswith(
+            "tool_choice=required produced a valid set_alarm call (forced_fallback_passed=true): the break is silent under auto."))
+        self.assertTrue(probe.build_diagnosis(failed, forced_ran=True, forced_passed=False, trials=3).endswith("tool_choice=required also failed."))
+        self.assertNotIn("\u2014", forced)
+
+
 class ProbeKeyLoadingTests(NoNetworkTestCase):
     def test_env_var_wins(self):
         with mock.patch.dict(os.environ, {"LTB_K": " from-env "}):
@@ -1008,6 +1986,68 @@ class ProbeDryRunTests(NoNetworkTestCase):
         self.assertEqual(catalog["cases"][8]["user_prompt"], "用一句話解釋什麼是 HTTP 429")
         self.assertEqual(catalog["cases"][9]["user_prompt"], "Convert 129.50 USD to TWD.")
         self.assertEqual(len(catalog["cases"][10]["tools"]), 6)
+
+    def dry_run_json(self, *extra_args):
+        self.stdout.seek(0)
+        self.stdout.truncate()
+        with contextlib.redirect_stdout(self.stdout), contextlib.redirect_stderr(self.stderr):
+            code = probe.main(["--dry-run", "--json"] + list(extra_args))
+        self.assertEqual(code, 0, extra_args)
+        return json.loads(self.stdout.getvalue())
+
+    def test_dry_run_json_lists_every_phrasing_and_the_protocol(self):
+        catalog = self.dry_run_json()
+        self.assertEqual((catalog["measurement_mode"], catalog["trials_per_case"], catalog["temperature_mode"]),
+                         (PASS_POW_MODE, 3, "default"))
+        self.assertEqual([tuple(c["user_prompts"]) for c in catalog["cases"][:11]], list(EXPECTED_PROMPTS.values()))
+        self.assertEqual(catalog["cases"][11]["user_prompts"], list(EXPECTED_PROMPTS["single_leading_zero"]))  # the canary shares case 1's
+        self.assertEqual([c["user_prompt"] for c in catalog["cases"][:11]], [prompts[0] for prompts in EXPECTED_PROMPTS.values()])
+
+    def test_dry_run_json_reflects_the_trials_and_temperature_flags(self):
+        catalog = self.dry_run_json("--trials", "1", "--temperature", "0")
+        self.assertEqual((catalog["measurement_mode"], catalog["trials_per_case"], catalog["temperature_mode"]), (LEGACY_MODE, 1, 0.0))
+        catalog = self.dry_run_json("--trials", "5", "--temperature", "0.7")
+        self.assertEqual((catalog["measurement_mode"], catalog["trials_per_case"], catalog["temperature_mode"]), (PASS_POW_MODE, 5, 0.7))
+        self.assertEqual([len(c["user_prompts"]) for c in catalog["cases"]], [3] * 12)  # the catalog lists phrasings, not trials
+
+    def test_text_dry_run_prints_every_phrasing_of_the_pass_pow_3_protocol(self):
+        with contextlib.redirect_stdout(self.stdout):
+            self.assertEqual(probe.main(["--dry-run"]), 0)
+        text = self.stdout.getvalue()
+        self.assertIn("Protocol: pass^3 at temperature=default.", text)
+        self.assertIn("Phrasings per case, in trial order:", text)
+        self.assertIn("[trials_passed, trials_total, trial_results]", text)
+        self.assertIn("trials_per_case 3, temperature_mode default", text)
+        self.assertNotIn("cycle back to its first phrasing", text)  # only said once trials outnumber the phrasings
+        for prompts in EXPECTED_PROMPTS.values():
+            for number, prompt in enumerate(prompts, 1):
+                self.assertIn("\n     %d) %s\n" % (number, prompt), text, prompt)
+        self.assertNotIn("\u2014", text)
+
+    def test_text_dry_run_reflects_the_flags(self):
+        with contextlib.redirect_stdout(self.stdout):
+            self.assertEqual(probe.main(["--dry-run", "--trials", "5", "--temperature", "0.7"]), 0)
+        text = self.stdout.getvalue()
+        self.assertIn("Protocol: pass^5 at temperature=0.7.", text)
+        self.assertIn("(trials beyond a case's phrasing count cycle back to its first phrasing)", text)
+        self.assertIn("trials_per_case 5, temperature_mode 0.7", text)
+        self.stdout.seek(0)
+        self.stdout.truncate()
+        with contextlib.redirect_stdout(self.stdout):
+            self.assertEqual(probe.main(["--dry-run", "--trials", "1", "--temperature", "0"]), 0)
+        text = self.stdout.getvalue()
+        self.assertIn("Protocol: 1 prompt per case (the first phrasing) at temperature=0, the v1 12case-harness protocol.", text)
+        self.assertIn("measurement_mode 12case-harness, trials_per_case 1, temperature_mode 0", text)
+        self.assertNotIn("[trials_passed, trials_total, trial_results]", text)
+
+    def test_dry_run_helpers_default_to_pass_pow_3_at_the_default_temperature(self):
+        document = probe.dry_run_document()
+        self.assertEqual((document["measurement_mode"], document["trials_per_case"], document["temperature_mode"]),
+                         (PASS_POW_MODE, 3, "default"))
+        self.assertEqual([c["case_id"] for c in document["cases"]], CASE_IDS)
+        self.assertEqual(probe.dry_run_document(1, 0.0)["temperature_mode"], 0.0)
+        self.assertIn("pass^3", probe.render_dry_run_text())
+        self.assertIn("Protocol: 1 prompt per case", probe.render_dry_run_text(1, 0.0))
 
     def test_cli_entrypoint_dry_run_via_subprocess(self):
         proc = subprocess.run(
@@ -1076,6 +2116,20 @@ class ProbeBrokenServerTests(_ProbeTestBase):
             self.assertIn("raw_content_preview", c, c["case_id"])
             self.assertLessEqual(len(c["raw_content_preview"]), 160)
 
+    def test_legacy_records_carry_no_trial_keys(self):
+        """A one-trial run keeps the v1 record shape: raw_content_preview only on failures, plus the canary's proof."""
+        _, result = self.run_probe()
+        self.assertEqual(result["measurement_mode"], LEGACY_MODE)
+        for c in result["cases"]:
+            for key in TRIAL_KEYS:
+                self.assertNotIn(key, c, "%s carries %s" % (c["case_id"], key))
+            if c["case_id"] == "forced_vs_auto_canary":  # the forced run that passed keeps its raw evidence
+                self.assertEqual(set(c), set(CASE_KEYS) | set(CANARY_KEYS) | {"auto_reason", "raw_content_preview"})
+            elif c["passed"]:
+                self.assertEqual(set(c), set(CASE_KEYS), c["case_id"])
+            else:
+                self.assertEqual(set(c), set(CASE_KEYS) | {"raw_content_preview"}, c["case_id"])
+
 
 class ProbeFullyBrokenServerTests(_ProbeTestBase):
     MODE = "fully_broken"
@@ -1089,6 +2143,36 @@ class ProbeFullyBrokenServerTests(_ProbeTestBase):
         self.assertFalse(canary["passed"])
         self.assertIs(canary["forced_fallback_passed"], False)
         self.assertIn("required", canary["reason"])
+
+
+class ProbeCanaryForcedFailureTests(_ProbeTestBase):
+    """Under pass^3 the forced run fails too: its trial keeps its own raw preview, beside the auto one."""
+
+    MODE = "fully_broken"
+    LEGACY_FLAGS = ()
+
+    def test_the_failed_forced_trial_carries_its_own_raw_preview(self):
+        code, result = self.run_probe()
+        self.assertEqual(code, 2)
+        first = self.case(result, "single_leading_zero")
+        self.assertEqual((first["trials_passed"], first["trials_total"]), (0, 3))
+        canary = self.case(result, "forced_vs_auto_canary")
+        self.assertIs(canary["passed"], False)
+        self.assertIs(canary["forced_fallback_passed"], False)
+        self.assertEqual((canary["trials_passed"], canary["trials_total"]), (0, 1))
+        self.assertEqual(canary["trial_results"], [
+            {"trial": 1, "prompt": EXPECTED_PROMPTS["single_leading_zero"][0], "passed": False,
+             "latency_ms": canary["latency_ms"], "reason": "no tool_calls under tool_choice=required",
+             "raw_content_preview": LEAK},
+        ])
+        self.assertEqual(canary["raw_content_preview"], LEAK)  # the case-level preview stays the AUTO run's
+        self.assertEqual(canary["auto_reason"], first["reason"])
+        required = [r["body"] for r in self.server.recorder.requests if r["body"]["tool_choice"] == "required"]
+        self.assertEqual([b["messages"][-1]["content"] for b in required], [EXPECTED_PROMPTS["single_leading_zero"][0]])
+        self.assertEqual(
+            self.stdout_lines[11],
+            "[FAIL] forced_vs_auto_canary (0/1) avg %dms trial 1: no tool_calls under tool_choice=required" % canary["latency_ms"],
+        )
 
 
 class ProbeLeadingZeroRegressionTests(_ProbeTestBase):
@@ -2401,6 +3485,1797 @@ class OptionalFieldValidationTests(NoNetworkTestCase):
             with self.assertRaises(build_site.SchemaError):
                 build_site.build(str(self.data), str(out))
             self.assertFalse(out.exists())  # nothing is written for an invalid record
+
+
+# ----------------------------------------------------------------------------------------------
+# Authentic pass^k records, produced offline by the real probe runner
+# ----------------------------------------------------------------------------------------------
+# Authentic pass^k records, produced offline by the real probe runner
+# ----------------------------------------------------------------------------------------------
+#: What the offline model calls for a passing answer to each request case: (tool name, arguments).
+PASS_POW_K_TOOL_ANSWERS = {
+    "single_leading_zero": (("set_alarm", {"time": "08:00", "label": "standup"}),),
+    "single_zh_args": (("set_alarm", {"time": "07:30", "label": "早上復健"}),),
+    "parallel_two_tools": (("get_weather", {"city": "Taipei"}), ("get_time", {"timezone": "Asia/Taipei"})),
+    "multi_turn_roundtrip": (("get_weather", {"city": "Tokyo"}),),
+    "enum_strict": (("create_ticket", {"priority": "urgent", "title": "Checkout returning 500 errors"}),),
+    "nested_json_args": (("schedule_workout", {"date": "2026-01-05", "exercises": [
+        {"name": "back squats", "sets": 3, "reps": 8}, {"name": "push-ups", "sets": 3, "reps": 12}]}),),
+    "optional_omitted": (("search_notes", {"query": "granola recipe"}),),
+    "restraint_math": (),
+    "restraint_chat_zh": (),
+    "numeric_types": (("convert_currency", {"amount": 129.5, "from_currency": "USD", "to_currency": "TWD"}),),
+    "ambiguous_tool_pick": (("search_notes", {"query": "Splash 1.9.0"}),),
+}
+#: Plain-text answers (no tool call): the two restraint cases, and the reply to the injected tool result.
+PASS_POW_K_TEXT_ANSWERS = {
+    "restraint_math": "391",
+    "restraint_chat_zh": "HTTP 429 代表「太多請求」，表示短時間內送出的請求超過伺服器允許的上限。",
+}
+PASS_POW_K_TOOL_RESULT_ANSWER = "It is 14 C with rain in Tokyo today, so take an umbrella."
+#: {user prompt: (case_id, phrasing number)} of the 11 request cases. The canary shares case 1's phrasings.
+PASS_POW_K_PHRASING = {
+    prompt: (case.case_id, number)
+    for case in probe.CASES[:-1]
+    for number, prompt in enumerate(case.user_prompts, 1)
+}
+# Faults the fake model can be told to make on one phrasing of one case.
+PASS_POW_K_FAULT_PRIORITY_HIGH = "priority_high"  # create_ticket at "high": a valid call, but not the top urgency
+PASS_POW_K_FAULT_LEAK_UNDER_AUTO = "leak_under_auto"  # case 1's call text in content under auto; correct under required
+PASS_POW_K_FAULT_PLAIN_TEXT = "plain_text"  # answers in text although the case needs a tool call
+PASS_POW_K_HIGH_PRIORITY_CONTENT = "Filing this at high priority."
+PASS_POW_K_PLAIN_TEXT_CONTENT = "Sure, your alarm is set for 8 in the morning."
+
+#: Record identity of every fixture: clearly synthetic, on the seeds' machine.
+PASS_POW_K_FIXTURE_IDENTITY = {
+    "model_id": "fixture/PassPowK-Fixture:Q4_K_M",
+    "display_name": "Pass^k fixture (synthetic)",
+    "variant_type": "stock",
+    "engine": "Splash 1.9.0",
+    "quant": "Q4_K_M",
+    "draft_model": "",
+    "hardware": "Apple M5 Pro 64GB (307 GB/s)",
+    "platform": "apple-silicon",
+    "ram_gib": 22.1,
+    "reasoning_effort": "low",
+    "metrics": {},
+    "source_note": ("Synthetic fixture for the site tests: written by the real probe runner with chat_once replaced "
+                    "by an offline fake; never run on hardware."),
+    "evidence_url": "",
+    "tested_at": "2026-12-23",
+}
+#: The identity a pass^k copy of a seed record borrows from it (``make_pass_pow_k_record(like=...)``).
+PASS_POW_K_IDENTITY_KEYS = (
+    "model_id", "display_name", "variant_type", "engine", "quant", "draft_model", "hardware", "platform",
+    "ram_gib", "reasoning_effort", "metrics",
+)
+# The standard records, by name. Defaults: pass^3 at the server default temperature, every phrasing passes.
+PASS_POW_K_FIXTURE_SPECS = {
+    "full": {"slug": "fixture-pass3-full", "display_name": "Pass^3 fixture: every phrasing passes"},
+    "enum": {"slug": "fixture-pass3-enum-strict", "display_name": "Pass^3 fixture: enum_strict phrasing 2 fails",
+             "faults": {("enum_strict", 2): PASS_POW_K_FAULT_PRIORITY_HIGH}, "metrics": {"coding_tok_s": 90.5}},
+    "leak": {"slug": "fixture-pass3-leak-canary", "display_name": "Pass^3 fixture: case 1 phrasing 2 leaks under auto",
+             "faults": {("single_leading_zero", 2): PASS_POW_K_FAULT_LEAK_UNDER_AUTO}, "metrics": {"coding_tok_s": 91.0}},
+    # one case at 0 of 3: whole cases and single trials pass at the same rate, so there is no contrast to show
+    "all_fail": {"slug": "fixture-pass3-one-case-0of3",
+                 "display_name": "Pass^3 fixture: optional_omitted fails on every phrasing",
+                 "faults": {("optional_omitted", number): PASS_POW_K_FAULT_PLAIN_TEXT for number in (1, 2, 3)}},
+    # what the new probe writes for --trials 1 --temperature 0.7, and for --trials 1 --temperature 0
+    "temp07": {"slug": "fixture-1prompt-temp07", "display_name": "1-prompt fixture at temperature=0.7",
+               "trials": 1, "temperature": 0.7},
+    "temp10": {"slug": "fixture-1prompt-temp10", "display_name": "1-prompt fixture at temperature=0",
+               "trials": 1, "temperature": 0.0},
+    "k5": {"slug": "fixture-pass5", "display_name": "Pass^5 fixture", "trials": 5},
+    "pass3temp07": {"slug": "fixture-pass3-temp07", "display_name": "Pass^3 fixture at temperature=0.7",
+                    "temperature": 0.7},
+}
+_PASS_POW_K_FIXTURES = {}
+
+# Protocol micro-tags, as the site spells them.
+PASS_POW_K_TAG = "pass^3 · temp=default"
+PASS_POW_K_TEMP07_TAG = "pass^3 · temp=0.7"
+PASS_POW_K5_TAG = "pass^5 · temp=default"
+ONE_PROMPT_TAG = "1-prompt · temp=0"
+ONE_PROMPT_TEMP07_TAG = "1-prompt · temp=0.7"
+HAND_RUN_TAG = "hand-run"
+#: The methodology sentence llms.txt carries whatever records it has, so the baseline is always named.
+PASS_POW_K_LLMS_METHODOLOGY = (
+    "Protocols: pass^k asks each case as k everyday phrasings at the server's default temperature and passes a case only "
+    "when all k pass (measurement_mode 12case-pass-pow-k, with trial_results per phrasing); the earlier 12case-harness "
+    "protocol sent one fixed prompt per case at temperature=0 and is kept as the 1-prompt · temp=0 baseline.")
+
+
+def pass_pow_k_copy(record):
+    """Deep copy through JSON, which is how a record travels through a data dir."""
+    return json.loads(json.dumps(record, ensure_ascii=False))
+
+
+def pass_pow_k_tool_call(name, args):
+    return {"id": "call_%s" % name, "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
+
+
+def fake_pass_pow_k_chat_once(faults, calls):
+    """A stand-in for ``probe.chat_once`` with its exact signature.
+
+    ``Runner.send`` passes all ten arguments by position, so ``tool_choice`` and ``temperature`` arrive
+    exactly as they do at the real function; no side channel is needed. Every request is answered
+    correctly for the case whose phrasing it carries (the prompt is looked up in ``probe.CASES``),
+    except where ``faults`` maps ``(case_id, phrasing number)`` to a fault name. ``calls`` collects one
+    entry per request: role and content of the last message, the tool_choice and the temperature sent.
+    """
+    counter = [0]
+
+    def chat_once(base_url, model, messages, tools, tool_choice, max_tokens, reasoning_effort="",
+                  api_key=None, timeout=180.0, temperature=None):
+        counter[0] += 1
+        last = messages[-1]
+        calls.append({"role": last.get("role"), "prompt": last.get("content"),
+                      "tool_choice": tool_choice, "temperature": temperature})
+        if last.get("role") == "tool":  # turn 2 of the multi-turn case: the injected tool result
+            text, raw_calls = PASS_POW_K_TOOL_RESULT_ANSWER, None
+        else:
+            case_id, phrasing = PASS_POW_K_PHRASING[last["content"]]
+            fault = faults.get((case_id, phrasing))
+            text = PASS_POW_K_TEXT_ANSWERS.get(case_id)
+            raw_calls = [pass_pow_k_tool_call(name, args) for name, args in PASS_POW_K_TOOL_ANSWERS[case_id]]
+            if fault == PASS_POW_K_FAULT_PRIORITY_HIGH:
+                text = PASS_POW_K_HIGH_PRIORITY_CONTENT
+                raw_calls = [pass_pow_k_tool_call("create_ticket", {"priority": "high", "title": "Checkout returning 500 errors"})]
+            elif fault == PASS_POW_K_FAULT_LEAK_UNDER_AUTO:
+                if tool_choice == "auto":  # the forced replay of the same phrasing still answers correctly
+                    text, raw_calls = LEAK, None
+            elif fault == PASS_POW_K_FAULT_PLAIN_TEXT:
+                text, raw_calls = PASS_POW_K_PLAIN_TEXT_CONTENT, None
+            elif fault is not None:
+                raise AssertionError("unknown fault %r" % (fault,))
+        # fixed per request, so the per-trial means are stable
+        latency_ms = 100 + (7 * len(str(last.get("content")))) % 900
+        return probe.TurnResult(ok=True, responded=True, usable=True, content=text, tool_calls=raw_calls,
+                                prompt_tokens=900 + counter[0], completion_tokens=90 + counter[0], latency_ms=latency_ms)
+
+    return chat_once
+
+
+def run_pass_pow_k_probe(slug, faults=None, trials=3, temperature=None, **fields):
+    """Run the real probe runner offline and assemble its record exactly as ``probe._run`` does.
+
+    ``fields`` override the fixture identity (any key of PASS_POW_K_FIXTURE_IDENTITY); any other key
+    becomes an extra top-level field of the record. Returns ``(record, calls)``.
+    """
+    calls = []
+    config = probe.ProbeConfig(base_url="http://127.0.0.1:9/v1", model="pass-pow-k-fixture", api_key=None,
+                               max_tokens=256, reasoning_effort="low", timeout=5, trials=trials,
+                               temperature=temperature)
+    with mock.patch.object(probe, "chat_once", fake_pass_pow_k_chat_once(faults or {}, calls)):
+        records, _state, forced_ran = probe.run_probe(config, lambda _line: None)
+    canary = records[-1]
+    forced_passed = canary.get("forced_fallback_passed")
+    if forced_passed is not None:
+        forced_passed = bool(forced_passed)
+    values = dict(PASS_POW_K_FIXTURE_IDENTITY)
+    values.update(fields)
+    result = probe.build_result(
+        records,
+        slug=slug,
+        model_id=values["model_id"],
+        display_name=values["display_name"],
+        variant_type=values["variant_type"],
+        engine=values["engine"],
+        quant=values["quant"],
+        draft_model=values["draft_model"],
+        hardware=values["hardware"],
+        platform=values["platform"],
+        ram_gib=values["ram_gib"],
+        reasoning_effort=values["reasoning_effort"],
+        forced_fallback_passed=forced_passed,
+        metrics=values["metrics"],
+        diagnosis=probe.build_diagnosis(records, forced_ran=forced_ran, forced_passed=forced_passed, trials=trials),
+        source_note=values["source_note"],
+        evidence_url=values["evidence_url"],
+        tested_at=values["tested_at"],
+        trials=trials,
+        temperature=temperature,
+    )
+    result.update({key: value for key, value in values.items() if key not in PASS_POW_K_FIXTURE_IDENTITY})
+    return result, calls
+
+
+def make_pass_pow_k_record(slug, faults=None, trials=3, temperature=None, like=None, **fields):
+    """An authentic probe record for the display tests.
+
+    ``like`` is a record whose identity (model_id, display_name, engine, quant, hardware, metrics...)
+    the new record borrows, e.g. for a pass^3 copy of the AtomicChat seed under a new slug.
+    """
+    if like is not None:
+        borrowed = {key: pass_pow_k_copy(like[key]) for key in PASS_POW_K_IDENTITY_KEYS}
+        borrowed.update(fields)
+        fields = borrowed
+    return run_pass_pow_k_probe(slug, faults=faults, trials=trials, temperature=temperature, **fields)[0]
+
+
+def pass_pow_k_fixture(name):
+    """One of PASS_POW_K_FIXTURE_SPECS, built by the real runner on first use; a fresh copy each call."""
+    if name not in _PASS_POW_K_FIXTURES:
+        spec = PASS_POW_K_FIXTURE_SPECS[name]
+        _PASS_POW_K_FIXTURES[name] = make_pass_pow_k_record(
+            spec["slug"], faults=spec.get("faults"), trials=spec.get("trials", 3),
+            temperature=spec.get("temperature"), display_name=spec["display_name"], metrics=spec.get("metrics", {}))
+    return pass_pow_k_copy(_PASS_POW_K_FIXTURES[name])
+
+
+def make_hand_run_record(seed, slug):
+    """A valid ``manual-verified-probe`` record: one case run by hand, modelled on a seed."""
+    record = pass_pow_k_copy(seed)
+    record.update({"slug": slug, "measurement_mode": "manual-verified-probe", "passed_cases": 1, "total_cases": 1,
+                   "auto_tool_pass_rate": 100.0, "cases": record["cases"][:1]})
+    return record
+
+
+def pass_pow_k_set(record, value, *path):
+    """``record[path[0]][path[1]]... = value`` (dict keys or list indices); returns the record."""
+    target = record
+    for step in path[:-1]:
+        target = target[step]
+    target[path[-1]] = value
+    return record
+
+
+def pass_pow_k_drop(record, *path):
+    """``del record[path[0]][path[1]]...``; returns the record."""
+    target = record
+    for step in path[:-1]:
+        target = target[step]
+    del target[path[-1]]
+    return record
+
+
+# ----------------------------------------------------------------------------------------------
+# Reading the generated site
+# ----------------------------------------------------------------------------------------------
+def pass_pow_k_row(index_html, slug):
+    """A record's leaderboard row: from its <article> up to the drawer that follows it."""
+    start = index_html.index('<article class="rec" id="%s"' % slug)
+    return index_html[start:index_html.index('<div class="slide"', start)]
+
+
+def pass_pow_k_tags(row_html):
+    """Text of every protocol micro-tag in a row, in order."""
+    return re.findall(r'<span class="tag[^"]*">([^<]*)</span>', row_html)
+
+
+def pass_pow_k_row_slugs(index_html):
+    return re.findall(r'<article class="rec" id="[^"]+" data-rec="([^"]+)"', index_html)
+
+
+def pass_pow_k_drawer(index_html, slug):
+    """A record's collapsed panel under its row (probes, diagnosis, throughput, spec sheet)."""
+    start = index_html.index('<div class="slide" id="d-%s">' % slug)
+    return index_html[start:index_html.index("</article>", start)]
+
+
+def pass_pow_k_spec_rows(page_html):
+    """(label, dd HTML) of a report page's Configuration card."""
+    spec = re.search(r'<dl class="spec">(.*?)</dl>', page_html, re.S).group(1)
+    return re.findall(r"<div><dt>(.*?)</dt><dd>(.*?)</dd></div>", spec, re.S)
+
+
+def pass_pow_k_case_rows(page_html):
+    """The <tr> HTML of every case of a report page's case table, in case order."""
+    return re.findall(r'<tr class="(?:pass|fail)">(.*?)</tr>', page_html, re.S)
+
+
+def pass_pow_k_case_row(page_html, case_id):
+    return pass_pow_k_case_rows(page_html)[CASE_IDS.index(case_id)]
+
+
+def pass_pow_k_trials(case_row_html):
+    """(is open, inner HTML) of a case row's <details class="trials">, or (None, None) when it has none."""
+    match = re.search(r'<details class="trials"( open)?>(.*?)</details>', case_row_html, re.S)
+    return (bool(match.group(1)), match.group(2)) if match else (None, None)
+
+
+def pass_pow_k_text(fragment_html):
+    """Text content of an HTML fragment: tags dropped, entities resolved."""
+    return html.unescape(re.sub(r"<[^>]+>", "", fragment_html))
+
+
+def pass_pow_k_lede(page_html):
+    return re.search(r'<p class="lede">.*?</p>', page_html, re.S).group(0)
+
+
+def pass_pow_k_settings(page_html):
+    """The auto / required settings list of a page."""
+    return re.search(r'<dl class="set">(.*?)</dl>', page_html, re.S).group(1)
+
+
+def pass_pow_k_probe_note(page_html):
+    """The sentence under a report page's "Case-by-case results" heading."""
+    return pass_pow_k_text(re.search(r'<p class="sec-note">Measured by.*?</p>', page_html, re.S).group(0))
+
+
+def pass_pow_k_plot_titles(fragment_html):
+    """{slug: title attribute} of every plotted point."""
+    return dict(re.findall(r'<span class="pt[^"]*" data-slug="([^"]+)"[^>]* title="([^"]*)"', fragment_html))
+
+
+def pass_pow_k_llms_block(llms_text, slug):
+    """The lines llms.txt devotes to one record."""
+    link = llms_text.index("](%s/models/%s.html)" % (SITE_URL, slug))
+    start = llms_text.rindex("\n- [", 0, link) + 1
+    ends = [position for position in (llms_text.find("\n- [", link), llms_text.find("\n## ", link))
+            if position != -1]
+    return llms_text[start:min(ends)]
+
+
+def pass_pow_k_hero_copy(index_html):
+    return re.search(r'<div class="say"><h1.*?</h1>\n<p>(.*?)</p>', index_html, re.S).group(1)
+
+
+def pass_pow_k_held(index_html):
+    """{label: dd HTML} of the hero's spec list."""
+    held = re.search(r'<dl class="held">(.*?)</dl>', index_html, re.S).group(1)
+    return dict(re.findall(r"<div><dt>(.*?)</dt><dd>(.*?)</dd></div>", held, re.S))
+
+
+def pass_pow_k_jsonld_descriptions(page_path):
+    """The description of every JSON-LD node (Dataset, TechArticle) on a report page."""
+    return [node["description"] for block in check_html(page_path)[1].jsonld for node in iter_jsonld_nodes(block)
+            if isinstance(node.get("description"), str)]
+
+
+class PassPowKSiteTestBase(NoNetworkTestCase):
+    """A temporary workspace with the six seeds loaded, and a way to build sites from copies of them."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.workspace = tempfile.TemporaryDirectory(prefix="ltb-site-protocol-")
+        cls.seeds = {}
+        for source in sorted(DATA_DIR.glob("*.json")):
+            record = json.loads(source.read_text(encoding="utf-8"))
+            cls.seeds[record["slug"]] = record
+        assert sorted(cls.seeds) == sorted(SEED_SLUGS), "data/results must hold exactly the six seed records"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.workspace.cleanup()
+        super().tearDownClass()
+
+    @classmethod
+    def build_records(cls, name, records=(), drop=()):
+        """A data dir with the six seeds (less ``drop``) plus ``records``, built into a site next to it.
+
+        Returns ``(data dir, out dir)``.
+        """
+        root = Path(cls.workspace.name) / name
+        data, out = root / "data", root / "site"
+        data.mkdir(parents=True)
+        for slug, record in cls.seeds.items():
+            if slug not in drop:
+                (data / (slug + ".json")).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        for record in records:
+            (data / (record["slug"] + ".json")).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        build_site.build(str(data), str(out), SITE_URL)
+        return data, out
+
+    @staticmethod
+    def read(out, rel):
+        return (out / rel).read_text(encoding="utf-8")
+
+    def assert_page_well_formed(self, path, rel):
+        raw, checker = check_html(path)
+        prefix = "%s: " % rel
+        self.assertTrue(raw.lstrip().lower().startswith("<!doctype html>"), prefix + "missing doctype")
+        self.assertEqual(checker.errors, [], prefix)
+        self.assertEqual(checker.stack, [], prefix + "unclosed tags")
+        self.assertEqual(checker.h1, 1, prefix + "expected exactly one <h1>")
+        self.assertEqual([i for i, n in checker.ids.items() if n > 1], [], prefix + "duplicate ids")
+        self.assertGreaterEqual(len(checker.jsonld), 1, prefix + "no JSON-LD")
+        return raw, checker
+
+
+# ----------------------------------------------------------------------------------------------
+# The fixture is what the display tests assume: the real runner's record, produced offline
+# ----------------------------------------------------------------------------------------------
+class PassPowKFixtureTests(NoNetworkTestCase):
+    def test_full_run_asks_every_phrasing_once_per_trial_and_nothing_else(self):
+        _record, calls = run_pass_pow_k_probe("fixture-probe")
+        self.assertEqual(len(calls), 36)  # 11 cases x 3 phrasings, plus 3 second turns of the multi-turn case
+        self.assertEqual([call["prompt"] for call in calls if call["role"] == "user"],
+                         [case.prompt_for_trial(trial) for case in probe.CASES[:-1] for trial in (1, 2, 3)])
+        self.assertEqual(sorted({call["tool_choice"] for call in calls}), ["auto"])  # case 1 passed: the canary is skipped
+        self.assertEqual({call["temperature"] for call in calls}, {None})  # server default: no temperature is sent
+
+    def test_full_run_is_a_strict_pass_pow_k_record(self):
+        record = pass_pow_k_fixture("full")
+        self.assertEqual((record["measurement_mode"], record["trials_per_case"], record["temperature_mode"]),
+                         ("12case-pass-pow-k", 3, "default"))
+        self.assertEqual((record["verdict"], record["passed_cases"], record["pass_pow_k_rate"], record["single_trial_pass_rate"]),
+                         ("PASS", 12, 100.0, 100.0))
+        self.assertEqual(record["single_trial_pass_rate"], probe.compute_trial_rate(record["cases"]))
+        self.assertEqual([case["case_id"] for case in record["cases"]], CASE_IDS)
+        for case, spec in zip(record["cases"][:-1], probe.CASES):
+            self.assertEqual((case["trials_passed"], case["trials_total"], case["passed"]), (3, 3, True), case["case_id"])
+            self.assertEqual(case["reason"], "ok (3/3)", case["case_id"])
+            self.assertEqual([trial["prompt"] for trial in case["trial_results"]], list(spec.user_prompts), case["case_id"])
+            self.assertEqual([trial["trial"] for trial in case["trial_results"]], [1, 2, 3], case["case_id"])
+            self.assertTrue(all(trial["passed"] and trial["reason"] == "ok" for trial in case["trial_results"]), case["case_id"])
+            self.assertNotIn("raw_content_preview", case, case["case_id"])
+            latencies = [trial["latency_ms"] for trial in case["trial_results"]]
+            self.assertAlmostEqual(case["latency_ms"], sum(latencies) / 3.0, delta=0.51, msg=case["case_id"])  # a per-trial mean
+        canary = record["cases"][-1]
+        self.assertEqual((canary["trials_passed"], canary["trials_total"], canary["passed"]), (3, 3, True))
+        self.assertIs(canary["skipped_auto_passed"], True)
+        self.assertIsNone(canary["forced_fallback_passed"])
+        self.assertIsNone(canary["latency_ms"])
+        self.assertEqual([trial["latency_ms"] for trial in canary["trial_results"]], [None, None, None])  # mirrored, not run
+
+    def test_one_failed_phrasing_fails_the_whole_case_and_shows_in_both_rates(self):
+        record = pass_pow_k_fixture("enum")
+        case = record["cases"][CASE_IDS.index("enum_strict")]
+        self.assertEqual((case["trials_passed"], case["trials_total"], case["passed"]), (2, 3, False))
+        failed = case["trial_results"][1]
+        self.assertEqual((failed["trial"], failed["passed"]), (2, False))
+        self.assertEqual(failed["prompt"], probe.CASES[CASE_IDS.index("enum_strict")].user_prompts[1])
+        self.assertIn('priority is "high", expected "urgent"', failed["reason"])
+        self.assertEqual(failed["raw_content_preview"], PASS_POW_K_HIGH_PRIORITY_CONTENT)
+        self.assertEqual((record["verdict"], record["passed_cases"]), ("PARTIAL", 11))
+        self.assertEqual((record["pass_pow_k_rate"], record["auto_tool_pass_rate"]), (91.7, 91.7))
+        self.assertEqual(record["single_trial_pass_rate"], 97.2)
+        self.assertEqual(record["single_trial_pass_rate"], probe.compute_trial_rate(record["cases"]))
+        self.assertEqual(build_site.trial_tally(record), (35, 36))
+        self.assertIs(record["cases"][-1]["skipped_auto_passed"], True)  # case 1 went 3 of 3: no forced run
+
+    def test_a_failed_case_one_phrasing_makes_the_canary_replay_it_under_required(self):
+        record, calls = run_pass_pow_k_probe(
+            "fixture-probe", {("single_leading_zero", 2): PASS_POW_K_FAULT_LEAK_UNDER_AUTO})
+        required = [call for call in calls if call["tool_choice"] == "required"]
+        self.assertEqual([call["prompt"] for call in required], [probe.CASES[0].user_prompts[1]])
+        first, canary = record["cases"][0], record["cases"][-1]
+        self.assertEqual((first["trials_passed"], first["passed"]), (2, False))
+        self.assertEqual(first["trial_results"][1]["raw_content_preview"], LEAK)
+        self.assertEqual((canary["trials_passed"], canary["trials_total"]), (1, 1))
+        self.assertEqual([(trial["trial"], trial["passed"]) for trial in canary["trial_results"]], [(2, True)])
+        self.assertIs(canary["skipped_auto_passed"], False)
+        self.assertIs(canary["forced_fallback_passed"], True)
+        self.assertEqual(canary["auto_reason"], first["reason"])
+        self.assertIs(record["forced_fallback_passed"], True)
+        self.assertEqual((record["single_trial_pass_rate"], build_site.trial_tally(record)), (97.1, (33, 34)))
+
+    def test_one_trial_runs_keep_the_one_prompt_record_shape(self):
+        for temperature in (0.7, 0.0):
+            record, calls = run_pass_pow_k_probe("fixture-probe", trials=1, temperature=temperature)
+            self.assertEqual((record["measurement_mode"], record["trials_per_case"], record["temperature_mode"]),
+                             ("12case-harness", 1, temperature), temperature)
+            self.assertEqual({call["temperature"] for call in calls}, {temperature})
+            self.assertEqual([call["prompt"] for call in calls if call["role"] == "user"],
+                             [case.user_prompt for case in probe.CASES[:-1]], temperature)
+            self.assertEqual((record["verdict"], record["passed_cases"], record["pass_pow_k_rate"]), ("PASS", 12, 100.0))
+            for case in record["cases"]:
+                for key in ("trials_passed", "trials_total", "trial_results"):
+                    self.assertNotIn(key, case, "%s %s" % (temperature, case["case_id"]))
+            self.assertEqual(sorted(record["cases"][0]), sorted(CASE_KEYS), temperature)
+            self.assertEqual(sorted(record["cases"][-1]),
+                             sorted(CASE_KEYS + ("skipped_auto_passed", "forced_fallback_passed")), temperature)
+
+
+# ----------------------------------------------------------------------------------------------
+# A. Validation: both protocols are checked, and nothing is written for a bad record
+# ----------------------------------------------------------------------------------------------
+PASS_POW_K_INVALID_RULES = {
+    "trials_per_case": "trials_per_case must be a positive integer",
+    "mode": "measurement_mode and trials_per_case must agree",
+    "temperature_mode": "temperature_mode must be 'default' or a non-negative finite number",
+    "rates": "pass_pow_k_rate and single_trial_pass_rate must be numbers between 0 and 100",
+    "tally": "a case's trials_passed / trials_total must be integers that agree with passed",
+    "trial_entry": "every trial_results entry is checked field by field",
+    "trial_list": "trial_results must be a list that matches the tally",
+    "trials_owed": "every non-canary case of a pass^k record owes trials_per_case trials",
+    "canary": "the canary either replays one phrasing or mirrors case 1's trials_per_case phrasings",
+    "em_dash": "an em dash anywhere is rejected with its path",
+}
+
+
+def pass_pow_k_invalid_records(full):
+    """(rule, label, invalid copy of ``full``, needles the SchemaError must contain).
+
+    One entry per thing ``validate_result`` refuses in the protocol fields of a full pass^3 record.
+    """
+    enum, canary = CASE_IDS.index("enum_strict"), CASE_IDS.index("forced_vs_auto_canary")
+
+    def entry(rule, label, needles, edit):
+        record = pass_pow_k_copy(full)
+        edit(record)
+        return rule, label, record, needles
+
+    def two_of_two(record):  # a consistent 2 of 2 tally on a case that owes 3 trials
+        case = record["cases"][enum]
+        case.update({"trials_passed": 2, "trials_total": 2, "passed": True, "trial_results": case["trial_results"][:2]})
+
+    def canary_at_two_of_two(record):  # neither the single forced replay nor case 1's three phrasings
+        case = record["cases"][canary]
+        case.update({"trials_passed": 2, "trials_total": 2, "passed": True, "trial_results": case["trial_results"][:2]})
+
+    def without_trial_keys(record):
+        for key in ("trials_passed", "trials_total", "trial_results"):
+            del record["cases"][enum][key]
+
+    def with_an_extra_failed_entry(record):  # 3 passed of 4 entries: the passed count still matches the tally
+        extra = pass_pow_k_copy(record["cases"][enum]["trial_results"][0])
+        extra["passed"] = False
+        record["cases"][enum]["trial_results"].append(extra)
+
+    tally_error = "cases[%d]: 'trials_passed' must be a non-negative integer (both trial counts appear together)" % enum
+    return [
+        entry("trials_per_case", "trials_per_case=0", ("field 'trials_per_case'", "got 0"),
+              lambda r: pass_pow_k_set(r, 0, "trials_per_case")),
+        entry("trials_per_case", "trials_per_case=-1", ("field 'trials_per_case'", "got -1"),
+              lambda r: pass_pow_k_set(r, -1, "trials_per_case")),
+        entry("trials_per_case", "trials_per_case='3'", ("field 'trials_per_case'", "got '3'"),
+              lambda r: pass_pow_k_set(r, "3", "trials_per_case")),
+        entry("trials_per_case", "trials_per_case=2.0", ("field 'trials_per_case'", "got 2.0"),
+              lambda r: pass_pow_k_set(r, 2.0, "trials_per_case")),
+        entry("trials_per_case", "trials_per_case=true", ("field 'trials_per_case'", "got True"),
+              lambda r: pass_pow_k_set(r, True, "trials_per_case")),
+        entry("mode", "harness record with 3 trials",
+              ("field 'measurement_mode' must be '12case-pass-pow-k' when trials_per_case is 3", "got '12case-harness'"),
+              lambda r: pass_pow_k_set(r, "12case-harness", "measurement_mode")),
+        entry("mode", "hand-run record with 3 trials",
+              ("field 'measurement_mode' must be '12case-pass-pow-k' when trials_per_case is 3", "got 'manual-verified-probe'"),
+              lambda r: pass_pow_k_set(r, "manual-verified-probe", "measurement_mode")),
+        entry("mode", "pass^k record with 1 trial",
+              ("field 'trials_per_case' must be an integer of at least 2 when measurement_mode is '12case-pass-pow-k'", "got 1"),
+              lambda r: pass_pow_k_set(r, 1, "trials_per_case")),
+        entry("mode", "pass^k record without trials_per_case",
+              ("field 'trials_per_case' must be an integer of at least 2 when measurement_mode is '12case-pass-pow-k'", "got None"),
+              lambda r: pass_pow_k_drop(r, "trials_per_case")),
+        entry("mode", "measurement_mode=null", ("field 'measurement_mode' must be a string",),
+              lambda r: pass_pow_k_set(r, None, "measurement_mode")),
+        entry("temperature_mode", "temperature_mode='hot'", ("field 'temperature_mode'", "got 'hot'"),
+              lambda r: pass_pow_k_set(r, "hot", "temperature_mode")),
+        entry("temperature_mode", "temperature_mode=-1", ("field 'temperature_mode'", "got -1"),
+              lambda r: pass_pow_k_set(r, -1, "temperature_mode")),
+        entry("temperature_mode", "temperature_mode=NaN", ("field 'temperature_mode'",),
+              lambda r: pass_pow_k_set(r, float("nan"), "temperature_mode")),
+        entry("temperature_mode", "temperature_mode=inf", ("field 'temperature_mode'",),
+              lambda r: pass_pow_k_set(r, float("inf"), "temperature_mode")),
+        entry("temperature_mode", "temperature_mode=true", ("field 'temperature_mode'", "got True"),
+              lambda r: pass_pow_k_set(r, True, "temperature_mode")),
+        entry("rates", "pass_pow_k_rate=100.1", ("field 'pass_pow_k_rate'", "got 100.1"),
+              lambda r: pass_pow_k_set(r, 100.1, "pass_pow_k_rate")),
+        entry("rates", "pass_pow_k_rate=-1", ("field 'pass_pow_k_rate'", "got -1"),
+              lambda r: pass_pow_k_set(r, -1, "pass_pow_k_rate")),
+        entry("rates", "pass_pow_k_rate='91.7'", ("field 'pass_pow_k_rate'", "got '91.7'"),
+              lambda r: pass_pow_k_set(r, "91.7", "pass_pow_k_rate")),
+        entry("rates", "single_trial_pass_rate=100.1", ("field 'single_trial_pass_rate'", "got 100.1"),
+              lambda r: pass_pow_k_set(r, 100.1, "single_trial_pass_rate")),
+        entry("rates", "single_trial_pass_rate=-1", ("field 'single_trial_pass_rate'", "got -1"),
+              lambda r: pass_pow_k_set(r, -1, "single_trial_pass_rate")),
+        entry("rates", "single_trial_pass_rate='91.7'", ("field 'single_trial_pass_rate'", "got '91.7'"),
+              lambda r: pass_pow_k_set(r, "91.7", "single_trial_pass_rate")),
+        entry("tally", "trials_passed above trials_total", ("cases[%d]: trials_passed (3) exceeds trials_total (2)" % enum,),
+              lambda r: pass_pow_k_set(r, 2, "cases", enum, "trials_total")),
+        entry("tally", "passed disagrees with the tally",
+              ("cases[%d]: 'passed' must be true exactly when trials_passed equals trials_total (strict pass^k), "
+               "got passed=False with 3 of 3 trials" % enum,),
+              lambda r: pass_pow_k_set(r, False, "cases", enum, "passed")),
+        entry("tally", "only trials_passed recorded", (tally_error.replace("'trials_passed'", "'trials_total'"),),
+              lambda r: pass_pow_k_drop(r, "cases", enum, "trials_total")),
+        entry("tally", "only trials_total recorded", (tally_error,),
+              lambda r: pass_pow_k_drop(r, "cases", enum, "trials_passed")),
+        entry("tally", "trials_passed='2'", ("cases[%d]: 'trials_passed' must be an integer or null" % enum,),
+              lambda r: pass_pow_k_set(r, "2", "cases", enum, "trials_passed")),
+        entry("trial_entry", "trial entry without a prompt", ("cases[%d]: trial_results[1]: missing required key 'prompt'" % enum,),
+              lambda r: pass_pow_k_drop(r, "cases", enum, "trial_results", 1, "prompt")),
+        entry("trial_entry", "trial entry without a reason", ("cases[%d]: trial_results[1]: missing required key 'reason'" % enum,),
+              lambda r: pass_pow_k_drop(r, "cases", enum, "trial_results", 1, "reason")),
+        entry("trial_entry", "trial entry with a blank prompt", ("cases[%d]: trial_results[1]: 'prompt' must be a non-empty string" % enum,),
+              lambda r: pass_pow_k_set(r, "  ", "cases", enum, "trial_results", 1, "prompt")),
+        entry("trial_entry", "trial number 0", ("cases[%d]: trial_results[0]: 'trial' must be a positive integer" % enum,),
+              lambda r: pass_pow_k_set(r, 0, "cases", enum, "trial_results", 0, "trial")),
+        entry("trial_entry", "trial passed='yes'", ("cases[%d]: trial_results[0]: 'passed' must be a boolean" % enum,),
+              lambda r: pass_pow_k_set(r, "yes", "cases", enum, "trial_results", 0, "passed")),
+        entry("trial_entry", "trial latency 1.5", ("cases[%d]: trial_results[0]: 'latency_ms' must be an integer or null" % enum,),
+              lambda r: pass_pow_k_set(r, 1.5, "cases", enum, "trial_results", 0, "latency_ms")),
+        entry("trial_entry", "trial raw preview 5", ("cases[%d]: trial_results[0]: 'raw_content_preview' must be a string" % enum,),
+              lambda r: pass_pow_k_set(r, 5, "cases", enum, "trial_results", 0, "raw_content_preview")),
+        entry("trial_list", "trial_results is a string", ("cases[%d]: 'trial_results' must be a list" % enum,),
+              lambda r: pass_pow_k_set(r, "no", "cases", enum, "trial_results")),
+        entry("trial_list", "trial_results missing although trials were counted",
+              ("cases[%d]: 'trial_results' is required when trials were counted" % enum,),
+              lambda r: pass_pow_k_drop(r, "cases", enum, "trial_results")),
+        entry("trial_list", "passed entries disagree with trials_passed",
+              ("cases[%d]: 2 passed entries in trial_results but trials_passed is 3" % enum,),
+              lambda r: pass_pow_k_set(r, False, "cases", enum, "trial_results", 1, "passed")),
+        entry("trial_list", "more entries than trials_total", ("cases[%d]: 4 entries in trial_results exceed trials_total (3)" % enum,),
+              with_an_extra_failed_entry),
+        entry("trials_owed", "non-canary trials_total differs from trials_per_case",
+              ("cases[%d]: 'trials_total' must equal trials_per_case (3) outside the canary, got 2" % enum,), two_of_two),
+        entry("trials_owed", "pass^k record whose non-canary case lacks the trial keys",
+              ("cases[%d]: 'trials_passed' and 'trials_total' are required in a 12case-pass-pow-k record" % enum,),
+              without_trial_keys),
+        entry("canary", "canary at 2 of 2",
+              ("cases[%d]: the canary of a pass^k record has trials_total 1 (one forced replay) or 3 (mirrors case 1), "
+               "got 2" % canary,), canary_at_two_of_two),
+        entry("em_dash", "em dash in trial_results[1].prompt", ("cases[%d].trial_results[1].prompt" % enum, "contains an em dash"),
+              lambda r: pass_pow_k_set(r, "Set an alarm \u2014 08:00", "cases", enum, "trial_results", 1, "prompt")),
+    ]
+
+
+class ProtocolValidationTests(PassPowKSiteTestBase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.full = pass_pow_k_fixture("full")
+
+    def assert_rejected(self, record, needles, label):
+        """validate_result raises a SchemaError that names the file and every needle; returns its text."""
+        with self.assertRaises(build_site.SchemaError) as cm:
+            build_site.validate_result(record, "bad.json")
+        message = str(cm.exception)
+        self.assertIn("bad.json", message, label)
+        for needle in needles:
+            self.assertIn(needle, message, "%s: the error does not name %r" % (label, needle))
+        return message
+
+    def assert_rule(self, rule):
+        entries = [entry for entry in pass_pow_k_invalid_records(self.full) if entry[0] == rule]
+        self.assertTrue(entries, rule)
+        for _rule, label, record, needles in entries:
+            self.assert_rejected(record, needles, "%s (%s)" % (label, PASS_POW_K_INVALID_RULES[rule]))
+
+    def test_every_seed_record_still_validates(self):
+        for slug, record in self.seeds.items():
+            self.assertIsNone(build_site.validate_result(record, slug), slug)
+
+    def test_authentic_records_of_both_protocols_validate(self):
+        for name in sorted(PASS_POW_K_FIXTURE_SPECS):
+            self.assertIsNone(build_site.validate_result(pass_pow_k_fixture(name), name), name)
+
+    def test_the_canary_may_replay_one_phrasing_or_mirror_case_one(self):
+        skipped, forced = pass_pow_k_fixture("full"), pass_pow_k_fixture("leak")
+        self.assertEqual((skipped["cases"][-1]["trials_passed"], skipped["cases"][-1]["trials_total"]), (3, 3))
+        self.assertEqual((forced["cases"][-1]["trials_passed"], forced["cases"][-1]["trials_total"]), (1, 1))
+        for label, record in (("skipped canary", skipped), ("forced canary", forced)):
+            self.assertIsNone(build_site.validate_result(record, label), label)
+        # either tally is accepted whatever case 1 did: k mirrored entries, or the single forced replay
+        swapped = pass_pow_k_copy(skipped)
+        swapped["cases"][-1] = pass_pow_k_copy(forced["cases"][-1])
+        self.assertIsNone(build_site.validate_result(swapped, "skipped record with a forced canary"))
+        swapped = pass_pow_k_copy(forced)
+        swapped["cases"][-1] = pass_pow_k_copy(skipped["cases"][-1])
+        self.assertIsNone(build_site.validate_result(swapped, "forced record with a skipped canary"))
+
+    def test_temperature_mode_accepts_the_default_and_non_negative_numbers(self):
+        for good in ("default", 0, 0.0, 0.7):
+            record = dict(self.full, temperature_mode=good)
+            self.assertIsNone(build_site.validate_result(record, "t.json"), repr(good))
+            self.assertEqual(build_site.probe_protocol(record)[1], good)
+
+    def test_rates_accept_zero_and_hundred(self):
+        for key in ("pass_pow_k_rate", "single_trial_pass_rate"):
+            for good in (0, 100, 0.0, 100.0, 33.3):
+                self.assertIsNone(build_site.validate_result(dict(self.full, **{key: good}), "t.json"), (key, good))
+
+    def test_protocol_fields_are_optional_on_a_one_prompt_record(self):
+        record = pass_pow_k_fixture("temp07")
+        for key in ("trials_per_case", "temperature_mode", "pass_pow_k_rate", "single_trial_pass_rate"):
+            self.assertIn(key, record, key)
+        bare = {key: value for key, value in record.items() if key not in ("trials_per_case", "temperature_mode")}
+        self.assertIsNone(build_site.validate_result(bare, "bare.json"))  # a v1 record says nothing about trials
+        self.assertEqual(build_site.protocol_tag(bare), ONE_PROMPT_TAG)
+
+    def test_trials_per_case_must_be_a_positive_integer(self):
+        self.assert_rule("trials_per_case")
+
+    def test_measurement_mode_and_trials_per_case_must_agree(self):
+        self.assert_rule("mode")
+
+    def test_temperature_mode_values(self):
+        self.assert_rule("temperature_mode")
+
+    def test_rates_must_be_numbers_between_zero_and_hundred(self):
+        self.assert_rule("rates")
+
+    def test_case_tallies_must_be_integers_that_agree_with_passed(self):
+        self.assert_rule("tally")
+
+    def test_trial_entries_are_checked_field_by_field(self):
+        self.assert_rule("trial_entry")
+
+    def test_trial_results_must_be_a_list_that_matches_the_tally(self):
+        self.assert_rule("trial_list")
+
+    def test_every_non_canary_case_owes_trials_per_case_trials(self):
+        self.assert_rule("trials_owed")
+
+    def test_the_canary_owes_one_replay_or_case_ones_phrasings(self):
+        self.assert_rule("canary")
+
+    def test_an_em_dash_in_a_trial_prompt_is_rejected_with_its_path(self):
+        self.assert_rule("em_dash")
+        for _rule, label, record, _needles in pass_pow_k_invalid_records(self.full):
+            if label.startswith("em dash"):
+                message = self.assert_rejected(record, ("U+2014", "use '-', ':' or ',' instead"), label)
+                self.assertRegex(message, r"bad\.json: field 'cases\[\d+\]\.trial_results\[1\]\.prompt' contains an em dash")
+
+    def test_the_strict_rule_holds_for_a_tally_on_a_one_prompt_record(self):
+        record = pass_pow_k_fixture("temp07")
+        first = record["cases"][0]
+        first.update({"trials_passed": 1, "trials_total": 2, "trial_results": [
+            {"trial": 1, "prompt": first["case_id"], "passed": True, "reason": "ok"}]})
+        self.assert_rejected(record, ("cases[0]: 'passed' must be true exactly when trials_passed equals trials_total",),
+                             "one-prompt record with a 1 of 2 tally on a passed case")
+
+    def test_a_relabelled_one_prompt_record_is_refused(self):
+        record = pass_pow_k_fixture("temp10")
+        record.update({"measurement_mode": "12case-pass-pow-k", "trials_per_case": 3})
+        self.assert_rejected(record, ("'trials_passed' and 'trials_total' are required in a 12case-pass-pow-k record",),
+                             "one-prompt cases under a pass^k label")
+
+    def test_every_rule_has_its_invalid_examples(self):
+        self.assertEqual({rule for rule, *_rest in pass_pow_k_invalid_records(self.full)}, set(PASS_POW_K_INVALID_RULES))
+
+    def test_build_writes_nothing_for_any_invalid_record(self):
+        data, out = self.build_records("valid-data")  # the six seeds alone build
+        self.assertEqual(len(list((out / "models").glob("*.html"))), 6)
+        for _rule, label, record, needles in pass_pow_k_invalid_records(self.full):
+            (data / "invalid.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+            target = out.parent / "rejected"
+            with self.assertRaises(build_site.SchemaError) as cm:
+                build_site.build(str(data), str(target), SITE_URL)
+            message = str(cm.exception)
+            self.assertIn("invalid.json", message, label)
+            for needle in needles:
+                self.assertIn(needle, message, "%s: the build error does not name %r" % (label, needle))
+            self.assertFalse(target.exists(), "%s: a site was written for an invalid record" % label)
+            (data / "invalid.json").unlink()
+        clean = out.parent / "clean"
+        self.assertEqual(len(build_site.build(str(data), str(clean), SITE_URL)), 14)  # only the bad record was at fault
+
+    def test_cli_reports_the_field_and_writes_nothing(self):
+        data, out = self.build_records("cli-data")
+        bad = pass_pow_k_copy(self.full)
+        bad["temperature_mode"] = "hot"
+        (data / "hot.json").write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+        target = out.parent / "hot-site"
+        with contextlib.redirect_stdout(self.stdout), contextlib.redirect_stderr(self.stderr):
+            code = build_site.main(["--data-dir", str(data), "--out-dir", str(target), "--site-url", SITE_URL])
+        self.assertEqual(code, 1)
+        self.assertIn("validation failed", self.stderr.getvalue())
+        self.assertIn("field 'temperature_mode'", self.stderr.getvalue())
+        self.assertIn("hot.json", self.stderr.getvalue())
+        self.assertFalse(target.exists())
+
+
+# ----------------------------------------------------------------------------------------------
+# B, C, D, E and H: the built site, six seeds next to four records of the new probe
+# ----------------------------------------------------------------------------------------------
+class MixedProtocolSiteTests(PassPowKSiteTestBase):
+    """Six seeds plus three pass^3 records and one 1-prompt temperature=0.7 record, built once."""
+
+    #: (fixture name, protocol tag, trial contrast tag or None)
+    MIXED = (
+        ("full", PASS_POW_K_TAG, None),
+        ("enum", PASS_POW_K_TAG, "35 of 36 trials passed (97.2%)"),
+        ("leak", PASS_POW_K_TAG, "33 of 34 trials passed (97.1%)"),
+        ("temp07", ONE_PROMPT_TEMP07_TAG, None),
+    )
+    #: Rows in display order: verdict, then newest test date, then harmonic-mean tok/s, then slug.
+    #: The protocol is not a sort key: the pass^3 and the 1-prompt PASS records interleave by slug.
+    MIXED_ROWS = (
+        EXPECTED_SORTED_SLUGS[:1]  # Qwen4 uncensored: PASS, 12-23, hmean 101.9
+        + [PASS_POW_K_FIXTURE_SPECS[name]["slug"] for name in ("temp07", "full")]  # PASS, 12-23, no hmean, by slug
+        + EXPECTED_SORTED_SLUGS[1:5]  # the other PASS records: the 12-23 ones by slug, then the two of 12-22
+        + [PASS_POW_K_FIXTURE_SPECS[name]["slug"] for name in ("enum", "leak")]  # PARTIAL, 12-23, by slug
+        + EXPECTED_SORTED_SLUGS[5:]  # the FAIL record
+    )
+    PROBE_NOTE = ("Full 12-case pass^3 run: 3 everyday phrasings per case at the server default temperature, "
+                  "a case passing only when all 3 pass. Latency and token figures are per-trial means. Reasoning effort low.")
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.fixtures = {name: pass_pow_k_fixture(name) for name, _tag, _contrast in cls.MIXED}
+        cls.data, cls.out = cls.build_records("mixed", list(cls.fixtures.values()))
+        cls.records = dict(cls.seeds, **{record["slug"]: record for record in cls.fixtures.values()})
+        cls.expected_tags = {slug: [ONE_PROMPT_TAG] for slug in SEED_SLUGS}
+        cls.expected_tags.update({cls.fixtures[name]["slug"]: [tag] + ([contrast] if contrast else [])
+                                  for name, tag, contrast in cls.MIXED})
+        cls.index = cls.read(cls.out, "index.html")
+        cls.llms = cls.read(cls.out, "llms.txt")
+
+    def slug(self, name):
+        return self.fixtures[name]["slug"]
+
+    def report(self, slug):
+        return self.read(self.out, "models/%s.html" % slug)
+
+    def count_cell(self, slug):
+        """The exact pass count cell a row must carry: 12 pips, the verdict, the count, then the tags."""
+        record, tags = self.records[slug], self.expected_tags[slug]
+        pips = "".join('<i class="%s"></i>' % ("on" if index < record["passed_cases"] else "off") for index in range(12))
+        badge = ("".join('<span class="tag">%s</span>' % tag for tag in tags[:1])
+                 + "".join('<span class="tag tag-t">%s</span>' % tag for tag in tags[1:]))
+        return ('<div class="c c-v"><span class="k">Probes passed under auto</span><div class="pb">'
+                '<span class="pips" aria-hidden="true">%s</span>'
+                '<span class="pw"><b class="vd vd-%s">%s</b><span class="pc n">%d of %d</span></span>%s</div></div>'
+                % (pips, record["verdict"].lower(), record["verdict"], record["passed_cases"], record["total_cases"], badge))
+
+    # ---- B. the comparison table ----
+    def test_both_protocols_are_listed_in_display_order(self):
+        self.assertEqual(pass_pow_k_row_slugs(self.index), self.MIXED_ROWS)
+        on_disk = {path.relative_to(self.out).as_posix() for path in self.out.rglob("*") if path.is_file()}
+        self.assertEqual(on_disk, EXPECTED_SITE_FILES | {"models/%s.html" % record["slug"] for record in self.fixtures.values()})
+        self.assertEqual(self.index.count('<article class="rec"'), 10)
+
+    def test_every_row_is_tagged_with_the_protocol_it_ran(self):
+        for slug in self.MIXED_ROWS:
+            self.assertEqual(pass_pow_k_tags(pass_pow_k_row(self.index, slug)), self.expected_tags[slug], slug)
+
+    def test_pass_count_cell_keeps_its_pips_verdict_count_and_tags(self):
+        for slug in self.MIXED_ROWS:
+            self.assertIn(self.count_cell(slug), pass_pow_k_row(self.index, slug), slug)
+
+    def test_a_failed_phrasing_shows_in_the_pass_count_cell(self):
+        slug = self.slug("enum")
+        row = pass_pow_k_row(self.index, slug)
+        self.assertIn('<b class="vd vd-partial">PARTIAL</b><span class="pc n">11 of 12</span>', row, slug)
+        self.assertIn('<span class="tag">pass^3 · temp=default</span><span class="tag tag-t">35 of 36 trials passed (97.2%)</span></div></div>',
+                      row, slug)
+        self.assertEqual(row.count('<i class="off"></i>'), 1, slug)
+
+    def test_only_records_whose_two_rates_disagree_carry_a_contrast_tag(self):
+        with_contrast = [slug for slug in self.MIXED_ROWS if "tag-t" in pass_pow_k_row(self.index, slug)]
+        self.assertEqual(with_contrast, [self.slug("enum"), self.slug("leak")])
+        self.assertEqual(self.index.count('class="tag tag-t"'), 2)
+        self.assertEqual(self.index.count('<span class="tag">'), 10)  # one protocol tag per row
+
+    def test_the_protocol_tag_is_part_of_the_row_search_text(self):
+        for slug in self.MIXED_ROWS:
+            search = html.unescape(re.search(r'data-search="([^"]*)"', pass_pow_k_row(self.index, slug)).group(1))
+            self.assertEqual(search, search.lower(), slug)
+            self.assertTrue(search.endswith(" " + self.expected_tags[slug][0]), "%s: %r" % (slug, search))
+
+    def test_the_index_drawer_of_a_pass_pow_k_record_shows_tallies_and_the_contrast(self):
+        slug = self.slug("enum")
+        drawer = pass_pow_k_drawer(self.index, slug)
+        self.assertEqual(drawer.count('<span class="note">3/3</span>'), 10, slug)  # the ten cases that went 3 of 3
+        failed = self.fixtures["enum"]["cases"][CASE_IDS.index("enum_strict")]
+        self.assertIn('<span class="note">%s</span>' % html.escape(failed["reason"], quote=True), drawer)
+        self.assertIn('<span class="note">Forced run skipped because auto passed on 3 of 3 phrasings</span>', drawer)
+        self.assertIn('<p class="pn">%s</p>' % self.PROBE_NOTE, drawer)
+        self.assertIn('<dd><b>11 of 12 passed.</b> 35 of 36 trials passed (97.2%).</dd>', drawer)
+        self.assertIn('<dt>Protocol</dt><dd>pass^3 (3 phrasings per case, server default temperature): '
+                      "a case passes only when all 3 pass</dd>", drawer)
+        legacy = pass_pow_k_drawer(self.index, SEED_SLUGS[0])
+        self.assertNotIn('<span class="note">3/3</span>', legacy)
+        self.assertIn("<p class=\"pn\">Full 12-case harness run, reasoning effort low.</p>", legacy)
+
+    def test_methodology_explains_both_protocols_and_the_order_rule(self):
+        index = self.index
+        self.assertIn('Every request uses <code>tool_choice="auto"</code>. 3 records were measured as pass^3 (', index)
+        self.assertIn("; 6 records were measured as 1-prompt · temp=0 (one fixed prompt per case at temperature=0); "
+                      "1 record was measured as 1-prompt · temp=0.7 (one fixed prompt per case at temperature=0.7); "
+                      "the two restraint cases", index)
+        self.assertIn("<dt>Protocols</dt><dd><code>pass^k</code> asks each case as k everyday phrasings at the "
+                      "server's default temperature and passes a case only when all k pass; the record keeps the "
+                      "prompt, latency and reason of every phrasing. The earlier protocol sent one fixed prompt per "
+                      "case at <code>temperature=0</code> (<code>--trials 1 --temperature 0</code>) and is kept as the "
+                      "<code>1-prompt · temp=0</code> baseline. Each row is tagged with its protocol.</dd>", index)
+        self.assertIn("In a pass^k record the per-case latency and token figures are means over the phrasings; "
+                      "every phrasing keeps its own figures in the record.", index)
+        # the 1-prompt temperature=0.7 record runs the harness protocol too, so it counts as 12case-harness
+        self.assertIn("<code>12case-harness</code> (7 records) always covers all 12 cases. "
+                      "<code>12case-pass-pow-k</code> (3 records) covers all 12 cases, several phrasings each.", index)
+        self.assertIn("Every record ran the same 12 cases; the protocol differs per row.", index)
+        self.assertIn("<li>Every record ran the same 12 cases under different protocols, 3 as pass^3 (", index)
+        self.assertIn("6 as 1-prompt · temp=0 (one fixed prompt per case at temperature=0) and 1 as "
+                      "1-prompt · temp=0.7 (one fixed prompt per case at temperature=0.7), so pass counts are compared "
+                      "within a protocol and not across. A pass^k case has to pass on every phrasing, a 1-prompt case "
+                      "once. Records kept on the earlier 1-prompt · temp=0 protocol are archived baselines. This is an "
+                      "initial investigation, not a calibrated benchmark.</li>", index)
+        self.assertNotIn("pass counts are directly comparable", index)
+
+    def test_footer_names_every_protocol_on_the_page(self):
+        footer = self.index[self.index.index('<footer id="footer">'):]
+        self.assertIn("Protocols: pass^3 (3 everyday phrasings per case at the server&#x27;s default temperature, a case "
+                      "passing only when all pass); 1-prompt · temp=0 (one fixed prompt per case at temperature=0); "
+                      "1-prompt · temp=0.7 (one fixed prompt per case at temperature=0.7). "
+                      "Initial investigation: 10 configurations tested on 1 machine.", footer)
+        legacy = self.report(SEED_SLUGS[0])
+        self.assertIn("Protocols: pass^3 (3 everyday phrasings per case at the server&#x27;s default temperature, a case "
+                      "passing only when all pass); 1-prompt · temp=0 (one fixed prompt per case at temperature=0);",
+                      legacy)  # a legacy report sits in the same table and says so
+
+    def test_the_hero_pair_is_the_legacy_story_and_calls_it_that(self):
+        self.assertEqual(pass_pow_k_hero_copy(self.index), build_site.hero_copy(self.seeds[SEED_SLUGS[0]], self.seeds[SEED_SLUGS[1]]))
+        self.assertNotIn("Probes ran as", self.index)
+        self.assertEqual(pass_pow_k_held(self.index)["Probes"], "12-case harness for both builds")
+
+    # ---- C. the report pages ----
+    def test_report_configuration_card_states_the_protocol_and_the_two_rates(self):
+        rates = {"full": ("100.0% (12 of 12 cases, all 3 phrasings)", "100.0% (36 of 36 trials)"),
+                 "enum": ("91.7% (11 of 12 cases, all 3 phrasings)", "97.2% (35 of 36 trials)"),
+                 "leak": ("91.7% (11 of 12 cases, all 3 phrasings)", "97.1% (33 of 34 trials)")}  # the forced replay is a trial
+        for name, (pass_pow_k, single) in rates.items():
+            rows = pass_pow_k_spec_rows(self.report(self.slug(name)))
+            spec, labels = dict(rows), [label for label, _dd in rows]
+            self.assertEqual(spec["Measured by"], "<code>12case-pass-pow-k</code>", name)
+            self.assertEqual(spec["Protocol"], "pass^3 (3 phrasings per case, server default temperature): "
+                             "a case passes only when all 3 pass", name)
+            self.assertEqual((spec["pass^3 rate"], spec["Single-trial rate"]), (pass_pow_k, single), name)
+            order = [labels.index(label) for label in ("Protocol", "Tested", "pass^3 rate", "Single-trial rate")]
+            self.assertEqual(order, sorted(order), name)
+
+    def test_legacy_report_card_keeps_the_one_prompt_protocol_and_no_rates(self):
+        for slug in SEED_SLUGS:
+            rows = pass_pow_k_spec_rows(self.report(slug))
+            spec, labels = dict(rows), [label for label, _dd in rows]
+            self.assertEqual(spec["Measured by"], "<code>12case-harness</code>", slug)
+            self.assertEqual(spec["Protocol"], "1-prompt deterministic (temperature=0)", slug)
+            for label in ("pass^3 rate", "Single-trial rate"):
+                self.assertNotIn(label, labels, "%s: %s" % (slug, label))
+
+    def test_a_one_prompt_record_at_another_temperature_names_it(self):
+        slug, page = self.slug("temp07"), self.report(self.slug("temp07"))
+        spec = dict(pass_pow_k_spec_rows(page))
+        self.assertEqual(spec["Measured by"], "<code>12case-harness</code>")
+        self.assertEqual(spec["Protocol"], "1-prompt (temperature=0.7)")  # not deterministic, not temp=0
+        self.assertNotIn("pass^3 rate", spec)
+        self.assertNotIn("Single-trial rate", spec)
+        self.assertEqual(pass_pow_k_probe_note(page), "Measured by 12case-harness. Full 12-case harness run: "
+                         "1 prompt per case at temperature=0.7. Reasoning effort low.")
+        for needle in ('class="trials"', "Measured as", "per-trial means", 'class="trl"'):
+            self.assertNotIn(needle, page, "%s: %s" % (slug, needle))
+
+    def test_the_lede_says_measured_as_only_for_pass_pow_k_records(self):
+        for name, _tag, _contrast in self.MIXED[:3]:
+            lede = pass_pow_k_lede(self.report(self.slug(name)))
+            self.assertIn("). Measured as pass^3 (3 phrasings per case, server default temperature): a case passes only "
+                          "when all 3 pass. This verdict describes the tested configuration", lede, name)
+        for slug in list(SEED_SLUGS) + [self.slug("temp07")]:
+            lede = pass_pow_k_lede(self.report(slug))
+            self.assertNotIn("Measured as", lede, slug)
+            self.assertIn("). This verdict describes the tested configuration", lede, slug)
+
+    def test_legacy_pages_have_no_pass_pow_k_furniture(self):
+        for slug in SEED_SLUGS:
+            page = self.report(slug)
+            for needle in ('class="trials"', "Measured as", "pass^3 rate", "Single-trial rate", 'class="trl"'):
+                self.assertNotIn(needle, page, "%s: %s" % (slug, needle))
+
+    def test_case_table_shows_the_phrasing_tally_of_every_case(self):
+        page = self.report(self.slug("enum"))
+        rows = pass_pow_k_case_rows(page)
+        self.assertEqual(len(rows), 12)
+        for case, row in zip(self.fixtures["enum"]["cases"], rows):
+            if case["category"] == "canary":
+                self.assertNotIn('class="trl"', row, case["case_id"])  # the canary is not graded per phrasing
+                continue
+            self.assertIn('<span class="trl">%d of %d phrasings</span>' % (case["trials_passed"], case["trials_total"]),
+                          row, case["case_id"])
+        self.assertIn('<b class="vd vd-fail">FAIL</b><span class="trl">2 of 3 phrasings</span>',
+                      pass_pow_k_case_row(page, "enum_strict"))
+        self.assertIn('<b class="vd vd-pass">PASS</b><span class="trl">3 of 3 phrasings</span>',
+                      pass_pow_k_case_row(page, "single_leading_zero"))
+        self.assertEqual(page.count('<span class="trl">3 of 3 phrasings</span>'), 10)
+        self.assertNotIn('class="trl"', pass_pow_k_case_row(page, "forced_vs_auto_canary"))
+
+    def test_failed_case_opens_its_trials_with_prompt_reason_and_raw_preview(self):
+        name = "enum"
+        record = self.fixtures[name]
+        page = self.report(self.slug(name))
+        case = record["cases"][CASE_IDS.index("enum_strict")]
+        row = pass_pow_k_case_row(page, "enum_strict")
+        is_open, inner = pass_pow_k_trials(row)
+        self.assertTrue(is_open, name)
+        self.assertTrue(inner.startswith("<summary>3 phrasings, 2 passed</summary>"), name)
+        self.assertEqual(inner.count("<li "), 3, name)
+        failed = case["trial_results"][1]
+        self.assertIn('<li class="bad"><b>Trial %d</b> failed <span class="tl">%d ms</span><span class="phr">%s</span>'
+                      '<span class="why">%s</span><pre class="raw"><code>%s</code></pre></li>'
+                      % (failed["trial"], failed["latency_ms"], html.escape(failed["prompt"], quote=True),
+                         html.escape(failed["reason"], quote=True), html.escape(failed["raw_content_preview"], quote=True)),
+                      inner, name)
+        self.assertEqual(inner.count('<li class="ok">'), 2, name)
+        self.assertEqual(inner.count('<pre class="raw">'), 1, name)  # only the failed phrasing shows raw output
+        for needle in (failed["prompt"], failed["reason"], failed["raw_content_preview"], "Trial 2 failed"):
+            self.assertIn(needle, pass_pow_k_text(inner), "%s: %s" % (name, needle))
+        # the row's own cells: the reason with the per-trial mean tokens, then the first failure's raw snippet
+        note = re.search(r'<td data-label="Note">(.*?)</td>', row, re.S).group(1)
+        self.assertTrue(note.startswith("%s %d prompt, %d completion tokens<details class=\"trials\" open>"
+                                        % (html.escape(case["reason"], quote=True), case["prompt_tokens"],
+                                           case["completion_tokens"])), note[:160])
+        self.assertIn('<td data-label="Raw snippet" class="cell-raw"><pre class="raw"><code>%s</code></pre></td>'
+                      % html.escape(failed["raw_content_preview"], quote=True), row)
+
+    def test_passed_cases_fold_their_trials_and_failed_cases_open_them(self):
+        for name, open_rows in (("full", 0), ("enum", 1), ("leak", 1)):
+            page = self.report(self.slug(name))
+            for case, row in zip(self.fixtures[name]["cases"], pass_pow_k_case_rows(page)):
+                is_open, inner = pass_pow_k_trials(row)
+                self.assertIsNotNone(is_open, "%s %s: no trial list" % (name, case["case_id"]))
+                self.assertEqual(is_open, not case["passed"], "%s %s" % (name, case["case_id"]))
+                self.assertEqual(row.count('<details class="trials"'), 1, "%s %s" % (name, case["case_id"]))
+                self.assertEqual(inner.count("<li "), len(case["trial_results"]), "%s %s" % (name, case["case_id"]))
+            self.assertEqual(page.count("<details"), 12, name)
+            self.assertEqual(page.count('<details class="trials" open>'), open_rows, name)
+            self.assertEqual(page.count('<details class="trials">'), 12 - open_rows, name)
+
+    def test_a_passed_case_lists_each_phrasing_with_its_own_latency(self):
+        name = "full"
+        record = self.fixtures[name]
+        page = self.report(self.slug(name))
+        for index, case in enumerate(record["cases"][:-1]):
+            _is_open, inner = pass_pow_k_trials(pass_pow_k_case_rows(page)[index])
+            self.assertTrue(inner.startswith("<summary>3 phrasings, 3 passed</summary>"), case["case_id"])
+            for trial in case["trial_results"]:
+                self.assertIn('<li class="ok"><b>Trial %d</b> passed <span class="tl">%d ms</span>'
+                              '<span class="phr">%s</span></li>'
+                              % (trial["trial"], trial["latency_ms"], html.escape(trial["prompt"], quote=True)),
+                              inner, "%s trial %d" % (case["case_id"], trial["trial"]))
+            self.assertNotIn('<span class="why">', inner, case["case_id"])
+            self.assertNotIn("<pre", inner, case["case_id"])
+
+    def test_skipped_canary_summarises_what_it_mirrors(self):
+        for name in ("full", "enum"):
+            canary = self.fixtures[name]["cases"][-1]
+            is_open, inner = pass_pow_k_trials(pass_pow_k_case_row(self.report(self.slug(name)), "forced_vs_auto_canary"))
+            self.assertFalse(is_open, name)
+            self.assertTrue(inner.startswith("<summary>Forced run skipped: auto passed on every phrasing</summary>"), name)
+            self.assertEqual(inner.count('<li class="ok">'), 3, name)
+            for trial in canary["trial_results"]:
+                self.assertIn('<b>Trial %d</b> passed<span class="phr">%s</span></li>'
+                              % (trial["trial"], html.escape(trial["prompt"], quote=True)), inner, name)
+            self.assertNotIn('<span class="tl">', inner, name)  # mirrored entries have no latency of their own
+
+    def test_forced_canary_summarises_the_replayed_phrasing(self):
+        name = "leak"
+        canary = self.fixtures[name]["cases"][-1]
+        row = pass_pow_k_case_row(self.report(self.slug(name)), "forced_vs_auto_canary")
+        is_open, inner = pass_pow_k_trials(row)
+        self.assertFalse(is_open, name)
+        self.assertTrue(inner.startswith("<summary>Forced tool_choice=required replay of phrasing 2, the first that "
+                                         "failed under auto: passed</summary>"), name)
+        trial = canary["trial_results"][0]
+        self.assertEqual((trial["trial"], trial["passed"]), (2, True))
+        self.assertEqual(inner.count("<li "), 1, name)
+        self.assertIn('<li class="ok"><b>Trial %d</b> passed <span class="tl">%d ms</span><span class="phr">%s</span></li>'
+                      % (trial["trial"], trial["latency_ms"], html.escape(trial["prompt"], quote=True)), inner, name)
+        self.assertNotIn('class="trl"', row, name)  # one forced replay is not a "1 of 1 phrasings" grade
+
+    def test_settings_put_the_trial_contrast_next_to_the_case_count(self):
+        enum = pass_pow_k_settings(self.report(self.slug("enum")))
+        self.assertIn('<dt><code>tool_choice="auto"</code></dt><dd><b>11 of 12 passed.</b> '
+                      "35 of 36 trials passed (97.2%).</dd>", enum)
+        self.assertIn('<dt><code>tool_choice="required"</code></dt><dd>Not needed', enum)  # case 1 passed: no forced run
+        leak = pass_pow_k_settings(self.report(self.slug("leak")))
+        self.assertIn('<dd><b>11 of 12 passed.</b> 33 of 34 trials passed (97.1%).</dd>', leak)
+        self.assertIn('<dt><code>tool_choice="required"</code></dt><dd><b>Parsed.</b> The forced fallback passed</dd>', leak)
+        full = pass_pow_k_settings(self.report(self.slug("full")))
+        self.assertEqual(full, '<div class="ok"><dt><code>tool_choice="auto"</code></dt><dd><b>12 of 12 passed.</b></dd></div>'
+                         '<div><dt><code>tool_choice="required"</code></dt><dd>Not needed, single_leading_zero passed under '
+                         'auto on every phrasing</dd></div>')
+        self.assertIn('<dd><b>11 of 12 passed.</b> 35 of 36 trials passed (97.2%).</dd>',
+                      pass_pow_k_drawer(self.index, self.slug("enum")))  # the same block under the row
+        legacy = pass_pow_k_settings(self.report(SEED_SLUGS[1]))
+        self.assertIn('<dd><b>2 of 12 passed.</b> <code>tool_calls</code> was null</dd>', legacy)
+        self.assertNotIn("trials passed", legacy)
+
+    def test_probe_note_explains_the_pass_pow_k_run_and_its_means(self):
+        for name, _tag, _contrast in self.MIXED[:3]:
+            self.assertEqual(pass_pow_k_probe_note(self.report(self.slug(name))),
+                             "Measured by 12case-pass-pow-k. " + self.PROBE_NOTE, name)
+        for slug in SEED_SLUGS:
+            self.assertEqual(pass_pow_k_probe_note(self.report(slug)),
+                             "Measured by 12case-harness. Full 12-case harness run, reasoning effort low.", slug)
+            self.assertNotIn("per-trial means", self.report(slug), slug)
+        self.assertIn('<p class="sec-note">Measured by <code>12case-pass-pow-k</code>. %s</p>' % self.PROBE_NOTE,
+                      self.report(self.slug("enum")))
+
+    def test_a_record_whose_canary_ran_shows_why_auto_needed_it(self):
+        name = "leak"
+        canary = self.fixtures[name]["cases"][-1]
+        expected = ('<span class="case-x">forced_fallback_passed=yes; auto_reason=%s</span>'
+                    % html.escape(canary["auto_reason"], quote=True))
+        self.assertIn(expected, pass_pow_k_case_row(self.report(self.slug(name)), "forced_vs_auto_canary"))
+        self.assertIn(expected, pass_pow_k_drawer(self.index, self.slug(name)))
+        self.assertIn("auto_reason=", pass_pow_k_text(pass_pow_k_case_row(self.report(self.slug(name)), "forced_vs_auto_canary")))
+        for other in ("full", "enum"):
+            self.assertNotIn("auto_reason=", self.report(self.slug(other)), other)
+
+    def test_structured_data_and_meta_description_name_the_protocol(self):
+        phrase = ("measured as pass^3 (3 phrasings per case, server default temperature): a case passes only when all 3 pass")
+        for name, _tag, _contrast in self.MIXED[:3]:
+            page = self.report(self.slug(name))
+            self.assertIn("on Apple M5 Pro 64GB (307 GB/s) (%s). Engine Splash 1.9.0" % PASS_POW_K_TAG, page, name)
+
+            descriptions = pass_pow_k_jsonld_descriptions(self.out / "models" / (self.slug(name) + ".html"))
+            self.assertGreaterEqual(len(descriptions), 2, name)  # the Dataset and the TechArticle
+            for description in descriptions:
+                self.assertIn(phrase, description, name)
+        for slug in list(SEED_SLUGS) + [self.slug("temp07")]:
+            page = self.report(slug)
+            self.assertNotIn("(%s)" % PASS_POW_K_TAG, page, slug)
+            for description in pass_pow_k_jsonld_descriptions(self.out / "models" / (slug + ".html")):
+                self.assertNotIn("measured as", description, slug)
+
+    # ---- D. data.json ----
+    def test_data_json_keeps_every_pass_pow_k_record_byte_for_byte(self):
+        raw = self.read(self.out, "data.json")
+        data = json.loads(raw)
+        self.assertEqual((data["schema_version"], data["site_url"], data["model_count"]), ("1.0", SITE_URL, 10))
+        self.assertEqual(len(data["models"]), 10)
+        for model in data["models"]:
+            slug = model["slug"]
+            written = json.loads((self.data / (slug + ".json")).read_text(encoding="utf-8"))
+            self.assertEqual(model, written, slug)
+            # the same keys in the same order, and the pretty-printed object embedded verbatim (indented by the list)
+            self.assertEqual(json.dumps(model, ensure_ascii=False), json.dumps(written, ensure_ascii=False), slug)
+            pretty = "\n".join("    " + line for line in json.dumps(written, indent=2, ensure_ascii=False).splitlines())
+            self.assertIn(pretty, raw, slug)
+        for name, _tag, _contrast in self.MIXED[:3]:
+            model = [item for item in data["models"] if item["slug"] == self.slug(name)][0]
+            record = self.fixtures[name]
+            for key in ("measurement_mode", "trials_per_case", "temperature_mode", "pass_pow_k_rate", "single_trial_pass_rate"):
+                self.assertEqual(model[key], record[key], "%s: %s" % (name, key))
+            self.assertEqual([case["trial_results"] for case in model["cases"]],
+                             [case["trial_results"] for case in record["cases"]], name)
+        self.assertIn("幫我設一個 07:30 的鬧鐘，標籤是「早上復健」。", raw)  # the Chinese phrasing survives unescaped
+
+    def test_data_json_sitemap_and_report_pagers_follow_the_display_order(self):
+        order = self.MIXED_ROWS
+        self.assertEqual([model["slug"] for model in json.loads(self.read(self.out, "data.json"))["models"]], order)
+        tag = "{http://www.sitemaps.org/schemas/sitemap/0.9}loc"
+        locs = [loc.text for loc in ElementTree.fromstring(self.read(self.out, "sitemap.xml")).iter(tag)]
+        self.assertEqual(locs, [SITE_URL + "/"] + ["%s/models/%s.html" % (SITE_URL, slug) for slug in order])
+        for index, slug in enumerate(order):
+            page = self.report(slug)
+            if index:
+                self.assertIn('<a class="pager-prev" href="%s.html">' % order[index - 1], page, slug)
+            if index + 1 < len(order):
+                self.assertIn('<a class="pager-next" href="%s.html">' % order[index + 1], page, slug)
+
+    # ---- E. llms.txt ----
+    def test_llms_txt_explains_the_pass_pow_k_methodology(self):
+        self.assertIn(PASS_POW_K_LLMS_METHODOLOGY, self.llms)
+
+    @staticmethod
+    def probes_run_line(block):
+        return [line for line in block.splitlines() if "probes run:" in line][0]
+
+    def test_llms_txt_tags_each_record_with_its_protocol_and_rates(self):
+        block = pass_pow_k_llms_block(self.llms, self.slug("enum"))
+        self.assertIn("PARTIAL 11/12 probes.", block)
+        line = self.probes_run_line(block)
+        self.assertIn("measurement_mode=12case-pass-pow-k; protocol: pass^3 · temp=default; pass^k rate 91.7%, "
+                      "single-trial rate 97.2% (35 of 36 trials); probes run:", line)
+        self.assertIn("enum_strict (fail, 2/3)", line)
+        self.assertIn("single_leading_zero (pass, 3/3)", line)
+        self.assertTrue(line.endswith(", forced_vs_auto_canary (pass)."), line)
+        line = self.probes_run_line(pass_pow_k_llms_block(self.llms, self.slug("full")))
+        self.assertIn("protocol: pass^3 · temp=default; pass^k rate 100.0%, single-trial rate 100.0% (36 of 36 trials)", line)
+        line = self.probes_run_line(pass_pow_k_llms_block(self.llms, self.slug("leak")))
+        self.assertIn("forced_fallback_passed=true; measurement_mode=12case-pass-pow-k; protocol: pass^3 · temp=default; "
+                      "pass^k rate 91.7%, single-trial rate 97.1% (33 of 34 trials); probes run: "
+                      "single_leading_zero (fail, 2/3)", line)
+        line = self.probes_run_line(pass_pow_k_llms_block(self.llms, self.slug("temp07")))
+        self.assertIn("measurement_mode=12case-harness; protocol: 1-prompt · temp=0.7; probes run:", line)
+        self.assertNotIn("pass^k rate", line)
+        self.assertNotIn(", 3/3)", line)
+        for slug in SEED_SLUGS:
+            line = self.probes_run_line(pass_pow_k_llms_block(self.llms, slug))
+            self.assertIn("measurement_mode=12case-harness; protocol: 1-prompt · temp=0; probes run:", line)
+            self.assertNotIn("pass^k rate", line)
+            self.assertNotIn(", 3/3)", line)
+
+    def test_llms_txt_compares_within_a_protocol_when_both_are_present(self):
+        self.assertIn("Records ran the same 12 cases under different protocols (pass^3 · temp=default, 1-prompt · temp=0, "
+                      "1-prompt · temp=0.7), so pass counts are compared within a protocol and not across; throughput "
+                      "comes from separate benchmark sessions, so the table is not a like-for-like speed ranking.", self.llms)
+        self.assertNotIn("pass counts are directly comparable", self.llms)
+        self.assertIn("## Models (10)", self.llms)
+        self.assertIn("Initial investigation: 10 configurations tested on 1 machine.", self.llms)
+
+    # ---- H. the plot ----
+    def test_plot_points_name_the_protocol_of_pass_pow_k_records_only(self):
+        titles = pass_pow_k_plot_titles(self.index)
+        self.assertEqual(sorted(titles), sorted([SEED_SLUGS[0], SEED_SLUGS[1], SEED_SLUGS[2], self.slug("enum"), self.slug("leak")]))
+        suffix = html.escape("probes passed under tool_choice=auto", quote=True)
+        for name in ("enum", "leak"):
+            self.assertTrue(titles[self.slug(name)].endswith("%s (%s)" % (suffix, PASS_POW_K_TAG)), "%s: %s" % (name, titles[self.slug(name)]))
+        for slug in (SEED_SLUGS[0], SEED_SLUGS[1], SEED_SLUGS[2]):
+            self.assertTrue(titles[slug].endswith(suffix), "%s: %s" % (slug, titles[slug]))
+            self.assertNotIn("temp=", titles[slug], slug)
+        alt = html.unescape(re.search(r'<span class="vh">\. Plotted: (.*?)</span>', self.index).group(1))
+        self.assertIn("%s: 90.5 coding tok/s, 11 of 12 probes passed (%s);"
+                      % (self.fixtures["enum"]["display_name"], PASS_POW_K_TAG), alt)
+        self.assertEqual(alt.count("probes passed (%s)" % PASS_POW_K_TAG), 2)
+        self.assertTrue(alt.endswith("%s: 87.0 coding tok/s, 2 of 12 probes passed" % self.seeds[SEED_SLUGS[1]]["display_name"]), alt)
+        for name in ("full", "temp07"):  # no measured coding tok/s: never drawn, at zero or anywhere else
+            self.assertNotIn('data-slug="%s"' % self.slug(name), self.index, name)
+
+    # ---- the whole site ----
+    def test_every_page_is_well_formed_with_unique_ids(self):
+        pages = sorted(path.relative_to(self.out).as_posix() for path in self.out.rglob("*.html"))
+        self.assertEqual(len(pages), 11)
+        for rel in pages:
+            raw, _checker = self.assert_page_well_formed(self.out / rel, rel)
+            self.assertRegex(raw, r'<html[^>]*\slang="en"', rel)
+            self.assertIn('id="theme"', raw, rel)
+
+    def test_no_generated_file_contains_an_em_dash_or_loads_an_external_resource(self):
+        files = sorted(path for path in self.out.rglob("*") if path.is_file())
+        self.assertEqual(len(files), 18)  # the 14 files of the seed site plus four report pages
+        for path in files:
+            rel, text = path.relative_to(self.out).as_posix(), path.read_text(encoding="utf-8")
+            self.assertNotIn("\u2014", text, rel)
+            self.assertNotIn("&mdash;", text, rel)
+            if rel.endswith(".html"):
+                self.assertNotRegex(text, r'<script[^>]+src="https?://', rel)
+                self.assertNotRegex(text, r'<link[^>]+rel="(?:stylesheet|preload|modulepreload|icon)"[^>]+href="https?://', rel)
+                self.assertNotRegex(text, r'<link[^>]+href="https?://[^"]+"[^>]+rel="(?:stylesheet|preload|modulepreload|icon)"', rel)
+                self.assertNotRegex(text, r'<(?:script|link)[^>]+(?:src|href)="/', rel)
+                self.assertNotIn("@import", text, rel)
+        css = self.read(self.out, "style.css")
+        self.assertEqual(css, build_site.STYLE_CSS)
+        self.assertNotRegex(css, r"@import|url\(\s*['\"]?https?://")
+        self.assertEqual(self.read(self.out, "app.js"), build_site.APP_JS)
+
+
+# ----------------------------------------------------------------------------------------------
+# F. Comparability copy: how far pass counts may be compared, said for whatever was measured
+# ----------------------------------------------------------------------------------------------
+class ProtocolCopyTests(PassPowKSiteTestBase):
+    """Pure functions over record lists: seeds only, seeds plus pass^k, pass^k only, hand-run, none."""
+
+    HAND_RUN_CAVEAT = ("Records were probed with different case counts (12-case harness versus hand-run probes), so pass "
+                       "counts are not directly comparable between rows. This is an initial investigation, not a "
+                       "calibrated benchmark.")
+    AUTO = '<code>tool_choice="auto"</code>'
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.seeds_only = [cls.seeds[slug] for slug in SEED_SLUGS]
+        cls.full, cls.enum, cls.leak = (pass_pow_k_fixture(name) for name in ("full", "enum", "leak"))
+        cls.pass_pow_k_only = [cls.full, cls.enum, cls.leak]
+        cls.mixed = cls.seeds_only + cls.pass_pow_k_only
+        cls.temp07, cls.temp10 = pass_pow_k_fixture("temp07"), pass_pow_k_fixture("temp10")
+        cls.hand = make_hand_run_record(cls.seeds[SEED_SLUGS[5]], "fixture-hand-run")
+        build_site.validate_result(cls.hand, "hand")
+
+    def test_seeds_only_keeps_the_comparable_sentence(self):
+        text = build_site.comparability_text(self.seeds_only)
+        self.assertEqual(text, "Every record was measured with the same 12-case harness, so probe pass counts are directly "
+                               "comparable between rows. Throughput comes from separate benchmark sessions and 3 of 6 records "
+                               "have no measured coding tok/s, so the order of the table is a reading aid and not a speed ranking.")
+        self.assertNotIn("not a calibrated benchmark", text)
+        self.assertNotIn("different protocols", text)
+
+    def test_seeds_plus_pass_pow_k_compare_within_a_protocol_only(self):
+        text = build_site.comparability_text(self.mixed)
+        self.assertTrue(text.startswith("Every record ran the same 12 cases under different protocols, 3 as pass^3 ("), text)
+        for needle in ("3 as pass^3 (3 everyday phrasings per case at the server's default temperature, a case passing only when all pass)",
+                       "6 as 1-prompt · temp=0 (one fixed prompt per case at temperature=0)",
+                       "compared within a protocol and not across", "archived baselines", "not a calibrated benchmark"):
+            self.assertIn(needle, text, needle)
+        self.assertNotIn("directly comparable", text)
+        self.assertEqual(text, "Every record ran the same 12 cases under different protocols, 3 as pass^3 (3 everyday phrasings "
+                               "per case at the server's default temperature, a case passing only when all pass) and 6 as "
+                               "1-prompt · temp=0 (one fixed prompt per case at temperature=0), so pass counts are compared within "
+                               "a protocol and not across. A pass^k case has to pass on every phrasing, a 1-prompt case once. "
+                               "Records kept on the earlier 1-prompt · temp=0 protocol are archived baselines. This is an "
+                               "initial investigation, not a calibrated benchmark.")
+
+    def test_two_pass_pow_k_temperatures_name_the_tag_twice(self):
+        records = self.pass_pow_k_only + [pass_pow_k_fixture("pass3temp07")]
+        text = build_site.comparability_text(records)
+        self.assertIn("3 as pass^3 · temp=default (3 everyday phrasings per case at the server's default temperature, a "
+                      "case passing only when all pass) and 1 as pass^3 · temp=0.7 (3 everyday phrasings per case at "
+                      "temperature=0.7, a case passing only when all pass)", text)  # ``3 as pass^3`` would not say what differs
+        self.assertNotIn("a 1-prompt case once", text)  # no one-prompt record in the table
+        self.assertNotIn("archived baselines", text)
+        self.assertEqual(build_site._probes_text(records), "3 by pass^3 (temp=default), 1 by pass^3 (temp=0.7)")
+
+    def test_pass_pow_k_records_only_are_directly_comparable_under_pass_pow_k(self):
+        text = build_site.comparability_text(self.pass_pow_k_only)
+        self.assertEqual(text, "Every record was measured with the same 12 cases under pass^3 (3 everyday phrasings per case "
+                               "at the server's default temperature, a case passing only when all pass), so probe pass counts are "
+                               "directly comparable between rows. Throughput comes from separate benchmark sessions and 1 of 3 "
+                               "records have no measured coding tok/s, so the order of the table is a reading aid and not a "
+                               "speed ranking.")
+        self.assertNotIn("under different protocols", text)
+        self.assertNotIn("not a calibrated benchmark", text)
+
+    def test_any_hand_run_record_brings_back_the_incomparable_caveat(self):
+        for label, records in (("seeds plus hand-run", self.seeds_only + [self.hand]),
+                               ("pass^k plus hand-run", self.pass_pow_k_only + [self.hand]),
+                               ("seeds, pass^k and hand-run", self.mixed + [self.hand]),
+                               ("hand-run only", [self.hand])):
+            self.assertEqual(build_site.comparability_text(records), self.HAND_RUN_CAVEAT, label)
+
+    def test_no_records_get_the_hand_run_caveat(self):
+        self.assertEqual(build_site.comparability_text([]), self.HAND_RUN_CAVEAT)
+
+    def test_the_new_probe_at_one_trial_and_temperature_zero_is_the_legacy_protocol(self):
+        self.assertEqual(build_site.protocol_tag(self.temp10), ONE_PROMPT_TAG)
+        self.assertEqual(build_site._tag_counts(self.seeds_only + [self.temp10]), [(ONE_PROMPT_TAG, 7)])
+        text = build_site.comparability_text(self.seeds_only + [self.temp10])
+        self.assertIn("Every record was measured with the same 12-case harness, so probe pass counts are directly comparable", text)
+        self.assertIn("4 of 7 records have no measured coding tok/s", text)
+        self.assertEqual(build_site._order_note(self.seeds_only + [self.temp10]), "Every record ran the same 12-case harness.")
+
+    def test_two_one_prompt_temperatures_count_as_two_protocols(self):
+        records = self.seeds_only + [self.temp07]
+        self.assertEqual(build_site._tag_counts(records), [(ONE_PROMPT_TAG, 6), (ONE_PROMPT_TEMP07_TAG, 1)])
+        text = build_site.comparability_text(records)
+        self.assertTrue(text.startswith("Every record ran the same 12 cases under different protocols, "), text)
+        self.assertIn("6 as 1-prompt · temp=0 (one fixed prompt per case at temperature=0) and 1 as 1-prompt · temp=0.7 "
+                      "(one fixed prompt per case at temperature=0.7)", text)
+        self.assertIn("compared within a protocol and not across", text)
+        self.assertNotIn("directly comparable", text)
+        self.assertEqual(build_site._order_note(records), "Every record ran the same 12 cases; the protocol differs per row.")
+        # a pass^k run at another temperature is a protocol of its own too
+        self.assertEqual(build_site._tag_counts(self.seeds_only + [pass_pow_k_fixture("pass3temp07")]),
+                         [(PASS_POW_K_TEMP07_TAG, 1), (ONE_PROMPT_TAG, 6)])
+
+    def test_protocol_intro_names_what_the_records_were_measured_with(self):
+        legacy = "Every request uses %s at <code>temperature=0</code>" % self.AUTO
+        self.assertEqual(build_site.protocol_intro(self.seeds_only), legacy)
+        self.assertEqual(build_site.protocol_intro([]), legacy)
+        self.assertEqual(build_site.protocol_intro(self.seeds_only + [self.temp10]), legacy)
+        self.assertEqual(build_site.protocol_intro(self.pass_pow_k_only),
+                         "Every request uses %s at the server default temperature, and every case is asked 3 times, once per "
+                         "everyday phrasing (<code>pass^3</code>): a case passes only when all 3 phrasings pass" % self.AUTO)
+        self.assertEqual(build_site.protocol_intro([self.hand]), "Every request uses %s" % self.AUTO)
+        intro = build_site.protocol_intro(self.mixed)
+        self.assertTrue(intro.startswith("Every request uses %s. 3 records were measured as pass^3 (3 everyday phrasings per case "
+                                         "at the server's default temperature, a case passing only when all pass); 6 records were "
+                                         "measured as 1-prompt · temp=0 (one fixed prompt per case at temperature=0)" % self.AUTO), intro)
+        self.assertIn("1 record was measured as pass^3 (", build_site.protocol_intro(self.seeds_only + [self.full]))
+
+    def test_order_note_says_how_alike_the_records_are(self):
+        self.assertEqual(build_site._order_note(self.seeds_only), "Every record ran the same 12-case harness.")
+        self.assertEqual(build_site._order_note(self.mixed), "Every record ran the same 12 cases; the protocol differs per row.")
+        self.assertEqual(build_site._order_note(self.seeds_only + [self.temp07]), "Every record ran the same 12 cases; the protocol differs per row.")
+        self.assertEqual(build_site._order_note(self.seeds_only + [self.hand]), "Records were probed with different case counts.")
+        self.assertEqual(build_site._order_note([]), "Records were probed with different case counts.")
+        self.assertNotIn("different case counts", build_site._order_note(self.pass_pow_k_only))
+
+    def test_footer_note_names_the_protocols_of_the_page(self):
+        self.assertEqual(build_site.protocol_footer_note(self.seeds_only),
+                         " Protocol: every record was probed with one fixed prompt per case at temperature=0.")
+        self.assertEqual(build_site.protocol_footer_note(self.pass_pow_k_only),
+                         " Protocol: pass^3 (3 everyday phrasings per case at the server's default temperature, a case passing only when all pass).")
+        self.assertEqual(build_site.protocol_footer_note(self.mixed),
+                         " Protocols: pass^3 (3 everyday phrasings per case at the server's default temperature, a case passing only "
+                         "when all pass); 1-prompt · temp=0 (one fixed prompt per case at temperature=0).")
+        self.assertEqual(build_site.protocol_footer_note(self.seeds_only + [self.temp07]),
+                         " Protocols: 1-prompt · temp=0 (one fixed prompt per case at temperature=0); 1-prompt · temp=0.7 "
+                         "(one fixed prompt per case at temperature=0.7).")
+        self.assertEqual(build_site.protocol_footer_note([self.hand]), " Protocols: hand-run (probes run by hand).")
+        self.assertEqual(build_site.protocol_footer_note([]), "")
+
+    def test_probes_text_counts_records_per_protocol(self):
+        self.assertEqual(build_site._probes_text(self.seeds_only), "6 by 12-case harness")
+        self.assertEqual(build_site._probes_text(self.pass_pow_k_only), "3 by pass^3")
+        self.assertEqual(build_site._probes_text(self.mixed), "3 by pass^3, 6 by 12-case harness")
+        self.assertEqual(build_site._probes_text(self.mixed + [self.hand]), "3 by pass^3, 6 by 12-case harness, 1 by hand-run")
+        self.assertEqual(build_site._probes_text([]), "none")
+
+    def test_tag_counts_put_pass_pow_k_first_by_k_then_one_prompt_then_hand_run(self):
+        k5, pass3temp07 = pass_pow_k_fixture("k5"), pass_pow_k_fixture("pass3temp07")
+        records = [self.hand, self.temp07, self.seeds[SEED_SLUGS[0]], self.full, pass3temp07, self.leak,
+                   self.temp10, self.seeds[SEED_SLUGS[1]], k5]
+        self.assertEqual(build_site._tag_counts(records), [  # inside a kind: the server default first, then ascending
+            (PASS_POW_K_TAG, 2), (PASS_POW_K_TEMP07_TAG, 1), (PASS_POW_K5_TAG, 1),
+            (ONE_PROMPT_TAG, 3), (ONE_PROMPT_TEMP07_TAG, 1), (HAND_RUN_TAG, 1),
+        ])
+        self.assertEqual(build_site._tag_counts([]), [])
+        cold = make_pass_pow_k_record("fixture-pass3-temp0", temperature=0.0)
+        hot = make_pass_pow_k_record("fixture-pass3-temp10", temperature=10.0)
+        self.assertEqual([tag for tag, _count in build_site._tag_counts([hot, cold, self.full])],
+                         ["pass^3 · temp=default", "pass^3 · temp=0", "pass^3 · temp=10"])
+
+    def test_hero_fallback_tail_names_the_protocols_when_they_differ(self):
+        qwen = self.seeds[SEED_SLUGS[2]]  # a PASS record with no FAIL partner: the hero falls back to counts
+        tail = "throughput comes from separate benchmark sessions, so this is not a like-for-like speed ranking."
+        fallback = build_site.hero_html([qwen, self.full])
+        self.assertIn("2 passed every probe and 0 failed. Every record ran the same 12 cases under different protocols "
+                      "(pass^3 · temp=default, 1-prompt · temp=0), so pass counts are compared within a protocol; " + tail,
+                      pass_pow_k_hero_copy(fallback))
+        self.assertEqual(pass_pow_k_held(fallback)["Probes"], "1 by pass^3, 1 by 12-case harness")
+        self.assertEqual(pass_pow_k_held(fallback)["Records"], "2")
+        self.assertIn("under different protocols (1-prompt · temp=0, 1-prompt · temp=0.7), so pass counts are compared "
+                      "within a protocol; " + tail, pass_pow_k_hero_copy(build_site.hero_html([qwen, self.temp07])))
+        self.assertIn("Every record ran the same 12-case harness, so pass counts are comparable; " + tail,
+                      pass_pow_k_hero_copy(build_site.hero_html([qwen, self.temp10])))
+        self.assertIn(" Probe counts differ between records, so this is an initial investigation and not a like-for-like ranking.",
+                      pass_pow_k_hero_copy(build_site.hero_html([qwen, self.hand])))
+
+    def test_llms_txt_compares_whatever_the_mix_allows(self):
+        seeds = build_site.render_llms_txt(self.seeds_only, SITE_URL)
+        self.assertIn("Every record ran the same 12-case harness, so probe pass counts are directly comparable; throughput "
+                      "comes from separate benchmark sessions, so the table is not a like-for-like speed ranking.", seeds)
+        self.assertNotIn("under different protocols", seeds)
+        self.assertNotIn("pass^k rate", seeds)
+        self.assertEqual(seeds.count("measurement_mode=12case-harness; protocol: 1-prompt · temp=0; probes run:"), 6)
+        mixed = build_site.render_llms_txt(self.mixed, SITE_URL)
+        self.assertIn("Records ran the same 12 cases under different protocols (pass^3 · temp=default, 1-prompt · temp=0), "
+                      "so pass counts are compared within a protocol and not across;", mixed)
+        self.assertNotIn("pass counts are directly comparable", mixed)
+        only = build_site.render_llms_txt(self.pass_pow_k_only, SITE_URL)
+        self.assertIn("Every record ran the same 12 cases under pass^3 (3 everyday phrasings per case at the server's default "
+                      "temperature, a case passing only when all pass), so probe pass counts are directly comparable;", only)
+        hand = build_site.render_llms_txt(self.seeds_only + [self.hand], SITE_URL)
+        self.assertIn("Records use different probe counts (12-case harness versus hand-run probes), so they are not "
+                      "a like-for-like ranking.", hand)
+        # the methodology sentence is spelled out whatever the mix, so the baseline is named even on a legacy-only site
+        for text in (seeds, mixed, only, hand):
+            self.assertIn(PASS_POW_K_LLMS_METHODOLOGY, text)
+
+
+# ----------------------------------------------------------------------------------------------
+# G. The hero stays honest across protocols
+# ----------------------------------------------------------------------------------------------
+class ProtocolHeroTests(PassPowKSiteTestBase):
+    ATOMICCHAT, V7, V13 = SEED_SLUGS[0], SEED_SLUGS[1], SEED_SLUGS[3]
+    #: the pass^3 copy of the AtomicChat record, spelled so that it sorts before the seed's own slug
+    COPY_SLUG = "muse-glimmer-15-atomicchat-pass3-splash190-m5pro"
+    LATER_COPY_SLUG = SEED_SLUGS[0] + "-pass3"  # the same copy, spelled so that it sorts after the seed's slug
+    PROTOCOL_SENTENCE = "Probes ran as %s for the passing build and as %s for the failing one." % (PASS_POW_K_TAG, ONE_PROMPT_TAG)
+    MEASURED = (' Under <code>tool_choice="auto"</code>, one build passed 12/12 probes while the other passed 2/12 '
+                "and parsed 0 of 9 tool calls.")
+    LEGACY_COPY = "Same base model, same Splash 1.9.0 engine, same Mac." + MEASURED
+    MIXED_COPY = "Same base model, same Splash 1.9.0 engine, same Mac. " + PROTOCOL_SENTENCE + MEASURED
+    MIXED_PROBES = "pass^3 for the passing build, 12-case harness for the failing one"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.atomicchat, cls.v7, cls.v13 = cls.seeds[cls.ATOMICCHAT], cls.seeds[cls.V7], cls.seeds[cls.V13]
+        tested = {"tested_at": cls.atomicchat["tested_at"]}  # a drop-in for the seed: same test date, same place in the order
+        cls.copy = make_pass_pow_k_record(cls.COPY_SLUG, like=cls.atomicchat, **tested)
+        cls.later_copy = make_pass_pow_k_record(cls.LATER_COPY_SLUG, like=cls.atomicchat, **tested)
+        cls.replacement = make_pass_pow_k_record(cls.ATOMICCHAT, like=cls.atomicchat, **tested)
+        cls.legacy_out = Path(cls.workspace.name) / "legacy-site"
+        build_site.build(str(DATA_DIR), str(cls.legacy_out), SITE_URL)  # the six seeds as committed, read in place
+        _data, cls.mixed_out = cls.build_records("hero-mixed", [cls.copy])
+        _data, cls.replaced_out = cls.build_records("hero-replaced", [cls.replacement], drop=[cls.ATOMICCHAT])
+        _data, cls.tie_out = cls.build_records("hero-tie", [cls.later_copy])
+
+    @classmethod
+    def fix_line(cls):
+        return "V13 @6c732bc1 passed 12/12 in 3 of 3 runs, identical chat template SHA256 %s" % cls.v13["chat_template_sha256"]
+
+    def assert_v7_to_v13_story(self, index, slug):
+        """The headline pair is the AtomicChat build ``slug`` against the V7 failure, with V13 as the verified fix."""
+        self.assertIn('<h1 id="hero-title"><span class="h-k">Coding tok/s, OBLITERATUS build</span>87 tok/s &#8800;<br>usable agent</h1>', index)
+        self.assertIn('<span class="drop" data-pair="%s %s" style="--v:87;top:12.5%%;height:75%%"></span>' % (slug, self.V7), index)
+        self.assertIn('<p class="same" data-pair="%s %s" style="--v:87;top:43.75%%">Same base model, engine, quant and Mac</p>'
+                      % (slug, self.V7), index)
+        held = pass_pow_k_held(index)
+        self.assertEqual(list(held), ["Model", "Machine", "Engine", "Quant", "Probes", "Fix verified", "Scope"])
+        self.assertEqual((held["Model"], held["Quant"]), ("Muse Glimmer 1.5 30B", "Q4_K_M"))
+        self.assertEqual(held["Fix verified"], self.fix_line())
+        self.assertIn("<dd>%s</dd>" % self.fix_line(), index)  # the Fix verified line naming V13 is still rendered
+
+    def test_the_pass_pow_k_copy_shares_the_build_identity_with_the_seed(self):
+        for key in PASS_POW_K_IDENTITY_KEYS:
+            self.assertEqual(self.copy[key], self.atomicchat[key], key)
+        self.assertEqual(self.copy["tested_at"], self.atomicchat["tested_at"])
+        self.assertNotEqual(self.copy["slug"], self.atomicchat["slug"])
+        self.assertEqual((self.copy["measurement_mode"], self.copy["trials_per_case"]), ("12case-pass-pow-k", 3))
+
+    def test_pick_story_pairs_the_pass_pow_k_copy_with_the_v7_failure(self):
+        good, bad = build_site.pick_story(list(self.seeds.values()) + [self.copy])
+        self.assertEqual((good["slug"], bad["slug"]), (self.COPY_SLUG, self.V7))
+
+    def test_hero_copy_and_held_rows_name_both_protocols(self):
+        self.assertEqual(build_site.hero_copy(self.copy, self.v7), self.MIXED_COPY)
+        self.assertEqual(build_site.hero_copy(self.atomicchat, self.v7), self.LEGACY_COPY)
+        self.assertEqual(dict(build_site.held_rows(self.copy, self.v7))["Probes"], self.MIXED_PROBES)
+        self.assertNotIn("Fix verified", dict(build_site.held_rows(self.copy, self.v7)))  # only with a record that proves the fix
+        rows = dict(build_site.held_rows(self.copy, self.v7, self.v13))
+        self.assertEqual((rows["Probes"], rows["Fix verified"]), (self.MIXED_PROBES, self.fix_line()))
+
+    def test_seeds_plus_the_copy_keep_the_v7_to_v13_story_and_name_both_protocols(self):
+        index = self.read(self.mixed_out, "index.html")
+        self.assert_v7_to_v13_story(index, self.COPY_SLUG)
+        self.assertEqual(pass_pow_k_hero_copy(index), self.MIXED_COPY)
+        self.assertEqual(pass_pow_k_held(index)["Probes"], self.MIXED_PROBES)
+        self.assertEqual(pass_pow_k_tags(pass_pow_k_row(index, self.COPY_SLUG)), [PASS_POW_K_TAG])
+        self.assertEqual(pass_pow_k_tags(pass_pow_k_row(index, self.ATOMICCHAT)), [ONE_PROMPT_TAG])
+        self.assertEqual(pass_pow_k_tags(pass_pow_k_row(index, self.V7)), [ONE_PROMPT_TAG])
+        titles = pass_pow_k_plot_titles(index)
+        self.assertTrue(titles[self.COPY_SLUG].endswith("probes passed under tool_choice=auto (%s)" % PASS_POW_K_TAG))
+        self.assertTrue(titles[self.V7].endswith("probes passed under tool_choice=auto"))
+        # the copy ties with the seed on date and harmonic mean, so the slug decides: it comes right before the seed
+        self.assertEqual(pass_pow_k_row_slugs(index), EXPECTED_SORTED_SLUGS[:3] + [self.COPY_SLUG] + EXPECTED_SORTED_SLUGS[3:])
+        self.assert_page_well_formed(self.mixed_out / "index.html", "index.html")
+
+    def test_replacing_the_legacy_record_by_its_pass_pow_k_run_keeps_the_story(self):
+        """The brief's target layout: real pass^k records next to the archived 12-case-harness V7 and V13 records."""
+        index = self.read(self.replaced_out, "index.html")
+        self.assert_v7_to_v13_story(index, self.ATOMICCHAT)
+        self.assertEqual(pass_pow_k_hero_copy(index), self.MIXED_COPY)
+        self.assertEqual(pass_pow_k_held(index)["Probes"], self.MIXED_PROBES)
+        self.assertEqual(pass_pow_k_row_slugs(index), EXPECTED_SORTED_SLUGS)  # the display order is unchanged
+        self.assertEqual(pass_pow_k_tags(pass_pow_k_row(index, self.ATOMICCHAT)), [PASS_POW_K_TAG])
+        models = json.loads(self.read(self.replaced_out, "data.json"))["models"]
+        self.assertEqual([record["slug"] for record in build_site.pick_story(models)], [self.ATOMICCHAT, self.V7])
+
+    def test_when_the_copy_ties_with_the_seed_the_hero_still_describes_the_pair_it_shows(self):
+        """Two equal PASS records of one build tie in pick_story, and the tie goes to the lower slug: a copy whose slug
+        sorts after the seed's leaves the legacy record in the hero. The hero then describes that legacy pair, which ran
+        one protocol, so it must not borrow the copy's protocol; the copy is still tagged in the table."""
+        good, bad = build_site.pick_story(list(self.seeds.values()) + [self.later_copy])
+        self.assertEqual((good["slug"], bad["slug"]), (self.ATOMICCHAT, self.V7))
+        index = self.read(self.tie_out, "index.html")
+        self.assert_v7_to_v13_story(index, self.ATOMICCHAT)
+        self.assertEqual(pass_pow_k_hero_copy(index), self.LEGACY_COPY)
+        self.assertEqual(pass_pow_k_held(index)["Probes"], "12-case harness for both builds")
+        self.assertNotIn("Probes ran as", index)
+        self.assertEqual(pass_pow_k_tags(pass_pow_k_row(index, self.LATER_COPY_SLUG)), [PASS_POW_K_TAG])
+
+    def test_legacy_seeds_only_keep_the_unchanged_hero(self):
+        index = self.read(self.legacy_out, "index.html")
+        self.assert_v7_to_v13_story(index, self.ATOMICCHAT)
+        self.assertEqual(pass_pow_k_hero_copy(index), self.LEGACY_COPY)
+        self.assertEqual(pass_pow_k_held(index)["Probes"], "12-case harness for both builds")
+        self.assertNotIn("Probes ran as", index)
+        self.assertNotIn("pass^3", index)
+
+    def test_two_one_prompt_temperatures_are_two_protocols_in_the_hero(self):
+        # spelled to sort before the seed's slug, so it wins the otherwise even tie in pick_story
+        warm = make_pass_pow_k_record("muse-glimmer-15-atomicchat-1prompt-temp07-splash190-m5pro", like=self.atomicchat,
+                                      trials=1, temperature=0.7, tested_at=self.atomicchat["tested_at"])
+        good, bad = build_site.pick_story(list(self.seeds.values()) + [warm])
+        self.assertEqual((good["slug"], bad["slug"]), (warm["slug"], self.V7))
+        self.assertEqual((warm["measurement_mode"], bad["measurement_mode"]), ("12case-harness", "12case-harness"))
+        self.assertEqual((build_site.protocol_tag(warm), build_site.protocol_tag(bad)), (ONE_PROMPT_TEMP07_TAG, ONE_PROMPT_TAG))
+        self.assertEqual(build_site.hero_copy(warm, self.v7),
+                         "Same base model, same Splash 1.9.0 engine, same Mac. Probes ran as 1-prompt · temp=0.7 for the "
+                         "passing build and as 1-prompt · temp=0 for the failing one." + self.MEASURED)
+        rows = dict(build_site.held_rows(warm, self.v7, self.v13))
+        self.assertRegex(rows["Probes"], r"^.+ for the passing build, .+ for the failing one$")  # never "for both builds"
+        self.assertEqual(rows["Fix verified"], self.fix_line())
+
+
+# ----------------------------------------------------------------------------------------------
+# H. The plot: a pass^k point says so, a one-prompt point is unchanged
+# ----------------------------------------------------------------------------------------------
+class ProtocolPlotTests(PassPowKSiteTestBase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.atomicchat, cls.v7 = cls.seeds[SEED_SLUGS[0]], cls.seeds[SEED_SLUGS[1]]
+        cls.copy = make_pass_pow_k_record("muse-glimmer-15-atomicchat-pass3-splash190-m5pro", like=cls.atomicchat,
+                                          tested_at=cls.atomicchat["tested_at"])
+        cls.plot = build_site.plot_html([cls.copy, cls.atomicchat, cls.v7])
+        cls.alt = html.unescape(re.search(r'<span class="vh">\. Plotted: (.*?)</span>', cls.plot).group(1))
+
+    def test_a_pass_pow_k_point_carries_its_tag_in_the_title_and_the_alt_text(self):
+        titles = pass_pow_k_plot_titles(self.plot)
+        self.assertEqual(sorted(titles), sorted([self.copy["slug"], self.atomicchat["slug"], self.v7["slug"]]))
+        name = self.atomicchat["display_name"]  # the copy is the same build, measured under pass^3
+        self.assertEqual(titles[self.copy["slug"]], html.escape(
+            "%s: 86.2 coding tok/s, 12 of 12 probes passed under tool_choice=auto (%s)" % (name, PASS_POW_K_TAG), quote=True))
+        self.assertIn("%s: 86.2 coding tok/s, 12 of 12 probes passed (%s);" % (name, PASS_POW_K_TAG), self.alt)
+        self.assertEqual(self.alt.count("(%s)" % PASS_POW_K_TAG), 1)
+        # the visible label stays the short one: the tag lives in the tooltip and the table row
+        self.assertRegex(self.plot, r'<p class="lbl [a-z]+" data-slug="%s" style="--v:86.2;top:12.50%%"><b>12 of 12</b>AtomicChat, 86.2</p>'
+                         % self.copy["slug"])
+
+    def test_one_prompt_points_are_unchanged(self):
+        titles = pass_pow_k_plot_titles(self.plot)
+        for record, passed in ((self.atomicchat, 12), (self.v7, 2)):
+            speed = build_site.display(record["metrics"]["coding_tok_s"], "coding_tok_s")
+            self.assertEqual(titles[record["slug"]], html.escape(
+                "%s: %s coding tok/s, %d of 12 probes passed under tool_choice=auto" % (record["display_name"], speed, passed),
+                quote=True), record["slug"])
+
+
+# ----------------------------------------------------------------------------------------------
+# I. The helpers behind the protocol copy
+# ----------------------------------------------------------------------------------------------
+class ProtocolHelperTests(PassPowKSiteTestBase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.seed = cls.seeds[SEED_SLUGS[0]]
+        cls.full, cls.enum, cls.leak = (pass_pow_k_fixture(name) for name in ("full", "enum", "leak"))
+        cls.all_fail = pass_pow_k_fixture("all_fail")
+        cls.temp07, cls.temp10 = pass_pow_k_fixture("temp07"), pass_pow_k_fixture("temp10")
+        cls.k5, cls.pass3temp07 = pass_pow_k_fixture("k5"), pass_pow_k_fixture("pass3temp07")
+        cls.hand = make_hand_run_record(cls.seeds[SEED_SLUGS[5]], "fixture-hand-run")
+        cls.enum_case = CASE_IDS.index("enum_strict")
+
+    def test_probe_protocol_defaults_to_one_prompt_at_temperature_zero(self):
+        self.assertEqual(build_site.probe_protocol({}), (1, 0.0))
+        self.assertEqual(build_site.probe_protocol(self.seed), (1, 0.0))
+        self.assertEqual(build_site.probe_protocol(self.temp10), (1, 0.0))
+        self.assertEqual(build_site.probe_protocol(self.hand), (1, 0.0))
+        self.assertEqual(build_site.probe_protocol(self.temp07), (1, 0.7))
+        self.assertEqual(build_site.probe_protocol(self.full), (3, "default"))
+        self.assertEqual(build_site.probe_protocol(self.pass3temp07), (3, 0.7))
+        self.assertEqual(build_site.probe_protocol(self.k5), (5, "default"))
+        self.assertEqual(build_site.probe_protocol({"trials_per_case": 3, "temperature_mode": 0}), (3, 0))
+
+    def test_protocol_tag(self):
+        self.assertEqual(build_site.protocol_tag(self.seed), ONE_PROMPT_TAG)
+        self.assertEqual(build_site.protocol_tag(self.temp10), ONE_PROMPT_TAG)
+        self.assertEqual(build_site.protocol_tag(self.temp07), ONE_PROMPT_TEMP07_TAG)
+        self.assertEqual(build_site.protocol_tag(self.full), PASS_POW_K_TAG)
+        self.assertEqual(build_site.protocol_tag(self.enum), PASS_POW_K_TAG)  # the tag names the protocol, not the result
+        self.assertEqual(build_site.protocol_tag(self.pass3temp07), PASS_POW_K_TEMP07_TAG)
+        self.assertEqual(build_site.protocol_tag(self.k5), PASS_POW_K5_TAG)
+        self.assertEqual(build_site.protocol_tag(dict(self.full, temperature_mode=0)), "pass^3 · temp=0")
+        self.assertEqual(build_site.protocol_tag(self.hand), HAND_RUN_TAG)
+
+    def test_protocol_text(self):
+        self.assertEqual(build_site.protocol_text(self.seed), "1-prompt deterministic (temperature=0)")
+        self.assertEqual(build_site.protocol_text(self.temp10), "1-prompt deterministic (temperature=0)")
+        self.assertEqual(build_site.protocol_text(self.temp07), "1-prompt (temperature=0.7)")
+        self.assertEqual(build_site.protocol_text(self.full),
+                         "pass^3 (3 phrasings per case, server default temperature): a case passes only when all 3 pass")
+        self.assertEqual(build_site.protocol_text(self.enum),
+                         "pass^3 (3 phrasings per case, server default temperature): a case passes only when all 3 pass")
+        self.assertEqual(build_site.protocol_text(self.pass3temp07),
+                         "pass^3 (3 phrasings per case, temperature=0.7): a case passes only when all 3 pass")
+        self.assertEqual(build_site.protocol_text(dict(self.full, temperature_mode=0)),
+                         "pass^3 (3 phrasings per case, temperature=0): a case passes only when all 3 pass")
+        self.assertEqual(build_site.protocol_text(self.hand), "Hand-run probes, not the harness")
+
+    def test_temperature_text(self):
+        self.assertEqual(build_site.temperature_text(0.0), "0")
+        self.assertEqual(build_site.temperature_text(0), "0")
+        self.assertEqual(build_site.temperature_text(0.7), "0.7")
+        self.assertEqual(build_site.temperature_text(1.0), "1")
+        self.assertEqual(build_site.temperature_text(1.25), "1.25")
+        self.assertEqual(build_site.temperature_text("default"), "default")
+
+    def test_trial_tally(self):
+        self.assertEqual(build_site.trial_tally({}), (0, 0))
+        self.assertEqual(build_site.trial_tally(self.seed), (0, 0))  # a one-prompt record counts no trials
+        self.assertEqual(build_site.trial_tally(self.temp07), (0, 0))
+        self.assertEqual(build_site.trial_tally(self.hand), (0, 0))
+        self.assertEqual(build_site.trial_tally(self.full), (36, 36))
+        self.assertEqual(build_site.trial_tally(self.enum), (35, 36))
+        self.assertEqual(build_site.trial_tally(self.leak), (33, 34))  # the canary's single forced replay counts once
+
+    def test_trial_contrast(self):
+        self.assertEqual(build_site.trial_contrast(self.enum), "35 of 36 trials passed (97.2%)")
+        self.assertEqual(build_site.trial_contrast(self.leak), "33 of 34 trials passed (97.1%)")
+        self.assertIsNone(build_site.trial_contrast(self.full))  # the two rates agree
+        self.assertIsNone(build_site.trial_contrast(self.all_fail))  # one case at 0 of 3: 11 of 12 and 33 of 36 are both 91.7%
+        self.assertIsNone(build_site.trial_contrast(self.seed))  # fewer than two trials counted
+        self.assertIsNone(build_site.trial_contrast(self.temp07))
+        self.assertIsNone(build_site.trial_contrast({}))
+        # the sentence reports the counted tally next to the recorded rate
+        self.assertEqual(build_site.trial_contrast(dict(self.enum, single_trial_pass_rate=50.0)), "35 of 36 trials passed (50.0%)")
+        # the rates are optional in the file: a record without them is read off its counted trials
+        without = {k: v for k, v in self.enum.items() if k != "single_trial_pass_rate"}
+        self.assertEqual(build_site.trial_contrast(without), "35 of 36 trials passed (97.2%)")
+        without.pop("pass_pow_k_rate")
+        self.assertEqual(build_site.trial_contrast(without), "35 of 36 trials passed (97.2%)")
+        self.assertEqual(build_site.single_trial_rate({}), None)
+        self.assertEqual(build_site.pass_pow_k_rate({}), None)
+
+    def test_trial_tally_text(self):
+        self.assertEqual(build_site.trial_tally_text({"trials_passed": 2, "trials_total": 3}), "2/3")
+        self.assertEqual(build_site.trial_tally_text({"trials_passed": 3, "trials_total": 3}), "3/3")
+        self.assertEqual(build_site.trial_tally_text({"trials_passed": 0, "trials_total": 1}), "0/1")
+        for case in ({}, {"trials_passed": 3}, {"trials_total": 3}, {"trials_passed": "3", "trials_total": 3},
+                     {"trials_passed": 0, "trials_total": 0}, self.seed["cases"][0]):
+            self.assertEqual(build_site.trial_tally_text(case), "", case)
+
+    def test_protocol_badge(self):
+        self.assertEqual(build_site.protocol_badge(self.seed), '<span class="tag">1-prompt · temp=0</span>')
+        self.assertEqual(build_site.protocol_badge(self.temp07), '<span class="tag">1-prompt · temp=0.7</span>')
+        self.assertEqual(build_site.protocol_badge(self.full), '<span class="tag">pass^3 · temp=default</span>')
+        self.assertEqual(build_site.protocol_badge(self.enum),
+                         '<span class="tag">pass^3 · temp=default</span><span class="tag tag-t">35 of 36 trials passed (97.2%)</span>')
+        self.assertEqual(build_site.protocol_badge(self.hand), '<span class="tag">hand-run</span>')
+
+    def test_join_and(self):
+        self.assertEqual(build_site._join_and([]), "")
+        self.assertEqual(build_site._join_and(["a"]), "a")
+        self.assertEqual(build_site._join_and(["a", "b"]), "a and b")
+        self.assertEqual(build_site._join_and(["a", "b", "c"]), "a, b and c")
+        self.assertEqual(build_site._join_and(["a", "b", "c", "d"]), "a, b, c and d")
+
+    def test_known_case_keys_cover_the_trial_summary(self):
+        known = build_site._case_known_keys()
+        for key in CASE_KEYS + ("trials_passed", "trials_total", "trial_results", "raw_content_preview", "skipped_auto_passed"):
+            self.assertIn(key, known, key)
+        self.assertNotIn("auto_reason", known)  # printed as an extra: how a forced canary explains why auto needed it
+
+    def test_case_note_hides_the_pass_pow_k_bookkeeping(self):
+        passed = self.full["cases"][self.enum_case]
+        self.assertEqual(build_site.case_note(passed), "")  # "ok (3/3)" is a tally, not a note
+        self.assertEqual(build_site.case_note(passed, with_tokens=True),
+                         "%s prompt, %s completion tokens" % (passed["prompt_tokens"], passed["completion_tokens"]))
+        self.assertEqual(build_site.case_note(self.seed["cases"][self.enum_case]), "")  # a legacy "ok"
+        failed = self.enum["cases"][self.enum_case]
+        self.assertEqual(build_site.case_note(failed), html.escape(failed["reason"], quote=True))
+        self.assertNotIn("trials_passed=", build_site.case_note(failed, with_tokens=True))
+        self.assertNotIn("trials_total=", build_site.case_note(failed, with_tokens=True))
+        self.assertNotIn("trial_results=", build_site.case_note(failed, with_tokens=True))
+        self.assertNotIn("raw_content_preview=", build_site.case_note(failed, with_tokens=True))
+        canary = self.leak["cases"][-1]
+        self.assertEqual(build_site.case_note(canary),
+                         '<span class="case-x">forced_fallback_passed=yes; auto_reason=%s</span>' % html.escape(canary["auto_reason"], quote=True))
+        self.assertEqual(build_site.case_note(dict(passed, reason="ok but slow")), "ok but slow")  # a real reason is kept
+        self.assertEqual(build_site.case_note(dict(passed, reason="ok (3/3)")), "")
+        self.assertEqual(build_site.case_note(dict(self.full["cases"][0], note="leading zero kept")), "leading zero kept")
+
+
+# ----------------------------------------------------------------------------------------------
+# J. The stylesheet the generator emits
+# ----------------------------------------------------------------------------------------------
+class ProtocolCssTests(NoNetworkTestCase):
+    def test_protocol_tag_spans_the_probes_cell_and_truncates_instead_of_overflowing(self):
+        tag = rule_declarations(build_site.STYLE_CSS, ".tag")
+        for declaration in ("grid-column: 1 / -1;", "min-width: 0;", "max-width: 100%;", "white-space: nowrap;",
+                            "overflow: hidden;", "text-overflow: ellipsis;"):
+            self.assertIn(declaration, tag, declaration)
+        contrast = rule_declarations(build_site.STYLE_CSS, ".tag-t")
+        self.assertIn("font-weight: 600;", contrast)
+        self.assertIn("color: var(--ink2);", contrast)
+
+    def test_trial_lists_wrap_inside_their_cell(self):
+        item = rule_declarations(build_site.STYLE_CSS, ".trials li")
+        for declaration in ("overflow-wrap: anywhere;", "min-width: 0;"):
+            self.assertIn(declaration, item, declaration)
+        for selector in (".trials", "pre.raw"):
+            for declaration in ("max-width: 100%;", "min-width: 0;"):
+                self.assertIn(declaration, rule_declarations(build_site.STYLE_CSS, selector), "%s: %s" % (selector, declaration))
+        self.assertIn("overflow-wrap: anywhere;", rule_declarations(build_site.STYLE_CSS, "pre.raw"))
+
+    def test_probes_cell_and_trial_tally_rules(self):
+        cell = rule_declarations(build_site.STYLE_CSS, ".pb")
+        self.assertIn("grid-template-columns: 84px minmax(0, 1fr);", cell)
+        # the cell keeps its 10px column gap and gains a row gap, so the tag sits under the verdict on its own row
+        self.assertRegex(cell, r"gap: [0-9.]+px 10px;")
+        self.assertIn("grid-column: 1 / -1;", rule_declarations(build_site.STYLE_CSS, ".tag"))
+        tally = rule_declarations(build_site.STYLE_CSS, ".trl")
+        self.assertIn("display: block;", tally)  # the tally goes under the verdict, inside the cell
+
+    def test_mobile_overflow_guards_still_hold(self):
+        assert_mobile_overflow_guards(self, build_site.STYLE_CSS)
+
+    def test_stylesheet_and_script_have_no_em_dash_and_load_nothing_external(self):
+        for text, name in ((build_site.STYLE_CSS, "STYLE_CSS"), (build_site.APP_JS, "APP_JS")):
+            self.assertNotIn("\u2014", text, name)
+        css = build_site.STYLE_CSS
+        self.assertNotIn("&mdash;", css)
+        self.assertNotRegex(css, r"@import|url\(\s*['\"]?https?://")
+        self.assertIn("No external resources.", css.splitlines()[0])
+
+
+# ----------------------------------------------------------------------------------------------
+# K. re.split takes maxsplit by keyword: no DeprecationWarning on Python 3.13 and later
+# ----------------------------------------------------------------------------------------------
+class QuantBaseDeprecationTests(NoNetworkTestCase):
+    def test_quant_base_splits_with_the_keyword_form_of_maxsplit(self):
+        import ast
+        import inspect
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            self.assertEqual(build_site._quant_base("Q4_K_M + mmproj-BF16"), "Q4_K_M")
+            self.assertEqual(build_site._quant_base("Q4_K_M (language-only probe; 2026-12-20 speed with mmproj-BF16)"), "Q4_K_M")
+            self.assertEqual(build_site._quant_base("oQ4e-mtp + qwen4_ple_ssd_offload=true"), "oQ4e-mtp")
+            self.assertEqual(build_site._quant_base("oQ8"), "oQ8")
+        # and the source passes it by keyword, whichever interpreter runs the tests above
+        splits = [node for node in ast.walk(ast.parse(inspect.getsource(build_site)))
+                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "split"
+                  and isinstance(node.func.value, ast.Name) and node.func.value.id == "re"]
+        self.assertEqual([keyword.arg for call in splits for keyword in call.keywords], ["maxsplit"])
 
 
 if __name__ == "__main__":

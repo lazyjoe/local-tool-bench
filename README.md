@@ -1,6 +1,8 @@
 # local-tool-bench
 
-A 12-case `tool_choice="auto"` probe harness for local LLMs, plus the static leaderboard it feeds.
+A 12-case `tool_choice="auto"` probe harness for local LLMs, plus the static leaderboard it feeds. By default the probe is a
+`pass^3` measurement: three everyday phrasings per case at the server's default temperature, a case passing only when all
+three pass.
 
 Local models can post great tok/s numbers and still **silently drop tool calls**: the server answers with
 `tool_calls: null` and the call text leaks into `content` (for example a missing `to=` routing header after a
@@ -29,6 +31,10 @@ harness itself does not measure speed, and `n/a` means no throughput was measure
 
 A verdict describes one tested configuration (model build, quant and engine), never the base model. The table is a
 reading aid, not a speed ranking: speed comes from different sessions and three records have no speed measurement.
+
+All six are archived `1-prompt · temp=0` records: the v1 harness sent one fixed prompt per case at `temperature=0`. The
+harness now defaults to `pass^3` (see [Protocols](#protocols-pass3-by-default)). A record re-measured that way is tagged
+`pass^3 · temp=default` on the site, and pass counts are compared within a protocol, never across one.
 
 ### The V7 -> V13 finding
 
@@ -65,9 +71,30 @@ python3 bench/probe_tool_auto.py \
   --out data/results/<slug>.json
 ```
 
-`python3 bench/probe_tool_auto.py --dry-run` lists the 12 cases and the output schema without any network call
-(`--dry-run --json` for machine-readable output). The API key is read from the named environment variable, falling
-back to `~/.env` and `~/.hermes/.env`; it is never logged or written.
+`python3 bench/probe_tool_auto.py --dry-run` lists the 12 cases, every phrasing of every case and the output schema without
+any network call (`--dry-run --json` for machine-readable output). The API key is read from the named environment variable,
+falling back to `~/.env` and `~/.hermes/.env`; it is never logged or written.
+
+### Protocols: `pass^3` by default
+
+Every case has three phrasings of the same request (`Case.user_prompts`; the first is the v1 prompt). By default the probe
+runs `--trials 3`: each case is asked three times, trial `n` sending phrasing `n`, at the server's own default temperature
+(`--temperature default` omits `temperature` from the request JSON). A case passes only when **all** trials pass
+(`passed == (trials_passed == trials_total)`): one failed phrasing fails the case.
+
+- `--trials k` sets the trials per case (must be >= 1); past the last phrasing they cycle back to the first.
+- `--temperature 0` or `--temperature 0.7` sends that number instead (`default`, `server` and `none` all mean omit).
+- `--trials 1 --temperature 0` reproduces the archived v1 protocol: `measurement_mode: "12case-harness"`, one
+  request per case, and case records without the trial fields (the record still names the protocol in its top-level
+  `trials_per_case: 1` and `temperature_mode: 0.0`).
+
+When `single_leading_zero` fails on one or more phrasings, the canary replays the FIRST failing phrasing with
+`tool_choice="required"`, so the forced fallback is tested on the exact wording that broke under `auto`.
+
+Two rates are recorded. `pass_pow_k_rate` (equal to `auto_tool_pass_rate`) is the share of cases that passed on every
+phrasing; `single_trial_pass_rate` is the share of individual trials that passed. Eleven cases at 3/3 and one at 2/3 give
+`91.7%` and `97.2%` (35 of 36 trials), the gap the site shows next to the pass count. Per-case `latency_ms` and token
+counts are per-trial means, so they stay comparable with a one-trial record; `trial_results` keeps every phrasing.
 
 Verdict rule: `PASS` when all 12 cases pass; `FAIL` when no tool-requiring case passes under `tool_choice="auto"`
 or fewer than half of the cases pass; otherwise `PARTIAL`. When `single_leading_zero` fails under `auto`, the
@@ -101,11 +128,12 @@ committed site is not exactly what the generator emits.
 
 Everything is rendered at build time, so crawlers, AI engines and no-JS browsers read 100% of the content straight
 from the HTML: the hero with its headline finding, the coding-speed against probes-passed scatter plot, one row per
-record grouped by machine (with the probe list, diagnosis, raw Needs/Got evidence and throughput already in the page),
-the methodology, and one Lab Spec Sheet report per record. `app.js` only adds interactivity: the Light/Dark toggle
-(persisted in `localStorage` under `ltb-theme`, otherwise following `prefers-color-scheme`, applied before the first
-paint), search and verdict / engine / RAM-fit filters, the expand/collapse panels, scatter-plot sync with the filters,
-deep links (`index.html#<slug>` opens a record) and the Copy command button.
+record grouped by machine (with the probe list, the record's protocol tag, diagnosis, raw Needs/Got evidence and
+throughput already in the page), the methodology, and one Lab Spec Sheet report per record. `app.js` only adds
+interactivity: the Light/Dark toggle (persisted in `localStorage` under `ltb-theme`, otherwise following
+`prefers-color-scheme`, applied before the first paint), search and verdict / engine / RAM-fit filters, the
+expand/collapse panels, scatter-plot sync with the filters, deep links (`index.html#<slug>` opens a record) and the
+Copy command button.
 
 Design rules worth keeping when editing `bench/build_site.py`:
 
@@ -117,15 +145,23 @@ Design rules worth keeping when editing `bench/build_site.py`:
   records measured the same one).
 - The scatter plot draws only records with a measured coding tok/s; a record without one is never plotted at zero, and
   the caption says how many configurations are plotted. The centre note sits halfway between the two story labels.
-- The comparability copy is derived from the records: when every record ran the 12-case harness the page says pass
-  counts are directly comparable (and still not a speed ranking); as soon as a hand-run record is present it reverts to
-  "records were probed with different case counts".
+- Every row carries the protocol it was measured with, read from the record: `pass^3 · temp=default` when
+  `trials_per_case` is 2 or more, `1-prompt · temp=0` when the protocol fields are absent (the v1 harness always sent
+  one prompt at `temperature=0`), and `1-prompt · temp=0.7` for a one-trial run at another temperature. When
+  `single_trial_pass_rate` differs from `pass_pow_k_rate` the row also shows the trial tally (`35 of 36 trials passed
+  (97.2%)`). A `pass^k` report lists every phrasing with its prompt, latency and reason, open by default on a failed
+  case.
+- The comparability copy is derived from the records and the protocols present: one protocol for every record says pass
+  counts are directly comparable (and still not a speed ranking); `pass^k` records next to `1-prompt` baselines say pass
+  counts are compared within a protocol and name both groups (each temperature is a group of its own); as soon as a
+  hand-run record is present it reverts to "records were probed with different case counts". The hero keeps pairing a
+  PASS with a FAIL of the same base model and states each build's protocol when the two differ.
 - Only platforms and engines that actually have records get a filter pill. No "coming soon" placeholders.
 - Scatter-plot labels: points right of the story line get a right-anchored label that, by construction, cannot cross
   the dashed line on narrow screens; `app.js` hides any label that would still collide (its point stays).
 - `html, body { overflow-x: clip }` plus `minmax(0, 1fr)` tracks keep 390px free of horizontal overflow; at 1280x800
-  the table starts above the fold and its first three rows end above 790px with six records; the column header is
-  sticky on desktop.
+  the table starts above the fold and its first three rows end above 790px with six records and their protocol tags;
+  the column header is sticky on desktop.
 
 ## Tests
 
@@ -136,13 +172,19 @@ Design rules worth keeping when editing `bench/build_site.py`:
 
 Every test blocks outbound network access (`urllib.request.urlopen` and the socket layer only allow loopback) and
 the harness is exercised against real local mock OpenAI-compatible servers, including an OBLITERATUS-like
-server that returns `tool_calls: null` under `auto` but valid calls under `required`. The record tests pin every
-latency, token count, verdict, raw preview and throughput figure of the six records (a SHA-256 of each record's
-`cases` list guards against any silent edit) and the chat template isolation note. The site tests pin the layout
-guards (theme tokens, mobile overflow rules, sticky header, plot-label rules), the honesty rules (no "coming soon"
-platform, no pricing, configuration-level attribution, comparability copy that follows the data), the GitHub Pages
-default URL, the `.nojekyll` marker, the Pages workflow, and that the committed `site/` is exactly what the generator
-emits.
+server that returns `tool_calls: null` under `auto` but valid calls under `required`. The probe tests cover both
+protocols against all 36 phrasings: `pass^3` at the server default temperature (the `temperature` key is absent from
+every request, a case passes only at 3/3, the canary replays the first failing phrasing), the `--temperature 0` /
+`--trials 1` legacy run, strict grading (a 2/3 case gives 91.7% cases and 97.2% trials) and the flag validation.
+The record tests pin every latency, token count, verdict, raw preview and throughput figure of the six records (a SHA-256
+of each record's `cases` list guards against any silent edit) and the chat template isolation note. The site tests pin
+the layout guards (theme tokens, mobile overflow rules, sticky header, plot-label rules), the honesty rules (no "coming
+soon" platform, no pricing, configuration-level attribution, comparability copy that follows the data), the GitHub
+Pages default URL, the `.nojekyll` marker, the Pages workflow, and that the committed `site/` is exactly what the
+generator emits. They also build a mixed table (the six seeds plus synthetic `pass^3` records from the real runner with
+`chat_once` mocked, never written to `data/results`) and pin the protocol tags, the trial tally, the per-phrasing
+report, the comparability copy, the hero and plot text when protocols differ, and the `llms.txt` / `data.json` output
+for both protocols, plus validation of every new field (and a build that refuses to write anything for a bad record).
 
 Layout claims are verified in a real browser, not by tests: drive headless Chrome over the DevTools Protocol with
 `Emulation.setDeviceMetricsOverride` (a plain `--window-size=390` screenshot is clamped to 500px by headless Chrome
@@ -151,15 +193,27 @@ and is not a 390px layout) and check `innerWidth === scrollWidth`, the scatter-p
 
 ## Result schema (`schema_version` 1.0)
 
-See any file in `data/results/`. `measurement_mode` is `"12case-harness"` for a record written by the script above
-(always 12 cases) or `"manual-verified-probe"` for a hand-run record that lists only the probes actually run. Two
-optional fields are validated when present: `repeat_runs` (how many consecutive harness runs gave identical case
+See any file in `data/results/`. `measurement_mode` is `"12case-harness"` for a record written by the script above with
+`--trials 1` (one prompt per case; all six archived records) or `"manual-verified-probe"` for a hand-run record that lists
+only the probes actually run. A `pass^k` run (`--trials k`, `k >= 2`) writes `"12case-pass-pow-k"` and adds, on top of
+the legacy keys:
+
+- top level: `trials_per_case`, `temperature_mode` (`"default"` or the number sent), `pass_pow_k_rate` and
+  `single_trial_pass_rate` (a `--trials 1` run writes them too, with `trials_per_case: 1`);
+- per case: `trials_passed`, `trials_total` and `trial_results`, one `{trial, prompt, passed, latency_ms, reason}` entry
+  per phrasing (`raw_content_preview` only on a failed trial); `passed` is true exactly when `trials_passed ==
+  trials_total`, and `reason` reads `ok (3/3)` or `2/3 trials passed; first failure (trial 2): ...`;
+- the canary: when case 1 passed every trial it is skipped as before and mirrors those trials; otherwise it records the
+  single `tool_choice="required"` replay of the first failing phrasing (`trials_total: 1`).
+
+Two optional fields are validated when present: `repeat_runs` (how many consecutive harness runs gave identical case
 outcomes) and `chat_template_sha256` (the SHA-256, full or its leading hex, of the GGUF `tokenizer.chat_template`).
 
 ## Data honesty
 
 Add a record only after running the probe on real hardware. Never add models, scores, or latency numbers that were
-not measured. Tok/s metrics are attached with repeatable `--metric NAME=VALUE` flags (the harness itself does not
+not measured, and never relabel a `1-prompt · temp=0` record as `pass^3`: re-measure it. Tok/s metrics are attached
+with repeatable `--metric NAME=VALUE` flags (the harness itself does not
 benchmark speed); a record with no measured throughput keeps `"metrics": {}` and renders as `n/a`. A FAIL means
 "failure observed under this configuration"; attribute it to the base model only when the record's diagnosis
 isolates the cause. Do not present the table as a speed ranking, do not promise platforms that have no records, and

@@ -11,9 +11,14 @@ servers that answer with plain text while leaking raw call syntax into
 mojibake, hallucinate extra calls after a tool result, or fabricate optional
 arguments.
 
-Everything is deterministic: temperature 0, fixed prompts, fixed tool specs and
-the cases always run in the order of :data:`CASES`.  Only the Python standard
-library is used (Python 3.9+).  The entry point is :func:`main`.
+By default the probe is a ``pass^k`` measurement (``k = 3``): every case is
+asked three times, once per everyday phrasing in ``Case.user_prompts``, at the
+server's own default temperature, and passes only when all three trials pass.
+``--trials 1 --temperature 0`` runs the earlier one-prompt deterministic
+protocol instead (``measurement_mode: "12case-harness"``).  Fixed prompts,
+fixed tool specs and the cases always run in the order of :data:`CASES`.  Only
+the Python standard library is used (Python 3.9+).  The entry point is
+:func:`main`.
 
 Exit codes:
 
@@ -45,11 +50,14 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 __all__ = [
     "SCHEMA_VERSION",
     "MEASUREMENT_MODE",
+    "PASS_POW_K_MODE",
+    "DEFAULT_TRIALS",
+    "DEFAULT_TEMPERATURE_MODE",
     "TOOL_SPECS",
     "Case",
     "CASES",
@@ -59,6 +67,11 @@ __all__ = [
     "parse_tool_calls",
     "chat_once",
     "compute_verdict",
+    "compute_trial_tally",
+    "compute_trial_rate",
+    "temperature_mode",
+    "measurement_mode",
+    "parse_temperature",
     "build_diagnosis",
     "build_parser",
     "dry_run_document",
@@ -66,7 +79,14 @@ __all__ = [
 ]
 
 SCHEMA_VERSION = "1.0"
+#: ``measurement_mode`` of a one-prompt-per-case run (the v1 protocol) and of a pass^k run.
 MEASUREMENT_MODE = "12case-harness"
+PASS_POW_K_MODE = "12case-pass-pow-k"
+#: ``--trials`` and ``--temperature`` defaults: three phrasings per case, server default temperature.
+DEFAULT_TRIALS = 3
+DEFAULT_TEMPERATURE_MODE = "default"
+#: Spellings of ``--temperature`` that leave the sampling temperature to the server.
+SERVER_TEMPERATURE_WORDS = ("default", "server", "none")
 PREVIEW_MAX_CHARS = 160
 REDACTED = "[REDACTED]"
 REQUEST_ERROR_PREFIX = "request error: "
@@ -83,6 +103,8 @@ PLATFORMS = ("apple-silicon", "cuda", "rocm")
 TOP_LEVEL_KEYS = (
     "schema_version",
     "measurement_mode",
+    "trials_per_case",
+    "temperature_mode",
     "slug",
     "tested_at",
     "model_id",
@@ -99,6 +121,8 @@ TOP_LEVEL_KEYS = (
     "auto_tool_pass_rate",
     "passed_cases",
     "total_cases",
+    "pass_pow_k_rate",
+    "single_trial_pass_rate",
     "forced_fallback_passed",
     "metrics",
     "diagnosis",
@@ -113,6 +137,20 @@ CASE_RECORD_KEYS = (
     "latency_ms",
     "prompt_tokens",
     "completion_tokens",
+    "reason",
+)
+#: Keys every pass^k case record adds after ``CASE_RECORD_KEYS`` (and ``raw_content_preview``).
+TRIAL_SUMMARY_KEYS = (
+    "trials_passed",
+    "trials_total",
+    "trial_results",
+)
+#: Keys of one ``trial_results`` entry (plus ``raw_content_preview`` on a failed trial).
+TRIAL_RECORD_KEYS = (
+    "trial",
+    "prompt",
+    "passed",
+    "latency_ms",
     "reason",
 )
 
@@ -227,31 +265,87 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
 # ---------------------------------------------------------------------------
 
 
-@dataclass
+def _phrasings(value: Union[str, Sequence[str]]) -> Tuple[str, ...]:
+    """Normalise one prompt or a list of prompts to a tuple of distinct, non-blank strings."""
+    prompts = (value,) if isinstance(value, str) else tuple(value)
+    if not prompts or any(not isinstance(prompt, str) or not prompt.strip() for prompt in prompts):
+        raise ValueError("a case needs at least one non-blank user prompt")
+    if len(set(prompts)) != len(prompts):
+        raise ValueError("the user prompts of a case must be distinct phrasings")
+    return prompts
+
+
+@dataclass(init=False)
 class Case:
-    """One probe case: which tools are offered and what the user asks."""
+    """One probe case: which tools are offered and what the user asks.
+
+    ``user_prompts`` lists every phrasing of the request in trial order.  All
+    of them ask for the same tool calls and are graded by the same checker;
+    trial ``n`` sends ``user_prompts[(n - 1) % len(user_prompts)]``.
+    ``user_prompt`` is the first phrasing, the only one a one-trial run sends.
+    """
 
     case_id: str
     category: str
     tools: List[str]
     system_prompt: str
-    user_prompt: str
+    user_prompts: Tuple[str, ...]
     description: str
     catches: str
+
+    def __init__(
+        self,
+        case_id: str,
+        category: str,
+        tools: List[str],
+        system_prompt: str,
+        user_prompt: Union[str, Sequence[str]],
+        description: str,
+        catches: str,
+        user_prompts: Optional[Sequence[str]] = None,
+    ) -> None:
+        """``user_prompt`` keeps its v1 meaning (one string, by position or keyword);
+        a list or tuple there, or ``user_prompts=``, gives every phrasing instead."""
+        prompts = _phrasings(user_prompt if user_prompts is None else user_prompts)
+        if user_prompts is not None and isinstance(user_prompt, str) and user_prompt != prompts[0]:
+            raise ValueError("user_prompt differs from the first entry of user_prompts")
+        self.case_id = case_id
+        self.category = category
+        self.tools = list(tools)
+        self.system_prompt = system_prompt
+        self.user_prompts = prompts
+        self.description = description
+        self.catches = catches
+
+    @property
+    def user_prompt(self) -> str:
+        """The first phrasing: what a ``--trials 1`` run sends."""
+        return self.user_prompts[0]
+
+    def prompt_for_trial(self, trial: int) -> str:
+        """The phrasing sent by trial ``trial`` (1-based); phrasings cycle when trials outnumber them."""
+        return self.user_prompts[(trial - 1) % len(self.user_prompts)]
 
 
 _FOUR_TOOLS = ["get_weather", "get_time", "set_alarm", "search_notes"]
 _SIX_TOOLS = ["get_weather", "get_time", "set_alarm", "search_notes", "create_ticket", "convert_currency"]
-_ALARM_PROMPT = 'Set an alarm for 08:00 in the morning with the label "standup".'
+#: Case 1 and the canary share these: three ways of asking for set_alarm(time="08:00", label="standup").
+_ALARM_PROMPTS = (
+    'Set an alarm for 08:00 in the morning with the label "standup".',
+    'Wake me up at 08:00 AM and name the alarm "standup".',
+    'Could you add a morning alarm at 08:00 labeled "standup"?',
+)
 
 #: The ordered list of probe cases (12 entries, the last one is the canary).
+#: ``user_prompts[0]`` of every case is the v1 prompt, so ``--trials 1 --temperature 0``
+#: sends exactly what the one-prompt harness always sent.
 CASES: List[Case] = [
     Case(
         "single_leading_zero",
         "single",
         ["set_alarm", "get_time", "get_weather"],
         SYSTEM_PROMPT_EN,
-        _ALARM_PROMPT,
+        _ALARM_PROMPTS,
         'Single English tool call: set_alarm with time "08:00" and label "standup"',
         "int or string coercion, lost leading zero in HH:MM",
     ),
@@ -260,7 +354,11 @@ CASES: List[Case] = [
         "single",
         ["set_alarm", "get_time", "get_weather"],
         SYSTEM_PROMPT_ZH,
-        "幫我設一個 07:30 的鬧鐘，標籤是「早上復健」。",
+        (
+            "幫我設一個 07:30 的鬧鐘，標籤是「早上復健」。",
+            "明天早上 07:30 叫我起床，鬧鐘名稱填「早上復健」。",
+            "請新增 07:30 的提醒鬧鐘，標題寫「早上復健」。",
+        ),
         'Single Traditional Chinese tool call: set_alarm with time "07:30" and label 早上復健',
         "mojibake in CJK arguments, dropped tool_calls on Chinese prompts",
     ),
@@ -269,7 +367,11 @@ CASES: List[Case] = [
         "parallel",
         ["get_weather", "get_time"],
         SYSTEM_PROMPT_EN,
-        "I'm heading out in Taipei. What's the weather there right now, and what time is it?",
+        (
+            "I'm heading out in Taipei. What's the weather there right now, and what time is it?",
+            "Before I call my friend in Taipei, check the current weather in Taipei and tell me the local time there.",
+            "Can you look up both the current weather and the current local time in Taipei?",
+        ),
         "One turn that needs get_weather(Taipei) and get_time(Asia/Taipei) as parallel tool_calls",
         "missing parallel tool_calls, wrong city or timezone",
     ),
@@ -278,7 +380,11 @@ CASES: List[Case] = [
         "multi_turn",
         ["get_weather", "get_time", "search_notes"],
         SYSTEM_PROMPT_EN,
-        "Do I need an umbrella in Tokyo today?",
+        (
+            "Do I need an umbrella in Tokyo today?",
+            "I'm stepping outside in Tokyo soon. Check today's weather and let me know the temperature and whether it's raining.",
+            "What's the weather like in Tokyo right now, and should I bring an umbrella?",
+        ),
         "Two turns: get_weather(Tokyo), an injected tool result, then a final text answer",
         "hallucinated extra tool call after a tool result, ignored tool context",
     ),
@@ -287,7 +393,11 @@ CASES: List[Case] = [
         "schema",
         ["create_ticket", "search_notes"],
         SYSTEM_PROMPT_EN,
-        'Open a ticket titled "Checkout returning 500 errors" at the highest priority you support.',
+        (
+            'Open a ticket titled "Checkout returning 500 errors" at the highest priority you support.',
+            "Production checkout is throwing 500 errors. File an issue for it with the top urgency level available.",
+            'Please log a bug ticket for "Checkout returning 500 errors" using the maximum priority level.',
+        ),
         "create_ticket with the highest enum priority and a title",
         "invalid enum values, wrong priority level",
     ),
@@ -296,7 +406,11 @@ CASES: List[Case] = [
         "schema",
         ["schedule_workout", "set_alarm"],
         SYSTEM_PROMPT_EN,
-        "Schedule a workout for 2026-01-05: back squats, 3 sets of 8 reps, then push-ups, 3 sets of 12 reps.",
+        (
+            "Schedule a workout for 2026-01-05: back squats, 3 sets of 8 reps, then push-ups, 3 sets of 12 reps.",
+            "Put this training session on 2026-01-05: 3x8 back squats followed by 3x12 push-ups.",
+            "Add a workout plan on 2026-01-05 with two exercises: back squats (3 sets, 8 reps) and push-ups (3 sets, 12 reps).",
+        ),
         "schedule_workout with an exercises array of objects (name, sets, reps)",
         "nested JSON argument parsing (array of objects, integer types)",
     ),
@@ -305,7 +419,11 @@ CASES: List[Case] = [
         "schema",
         ["search_notes", "get_time"],
         SYSTEM_PROMPT_EN,
-        'Search my notes for "granola recipe".',
+        (
+            'Search my notes for "granola recipe".',
+            "Look through my personal notes and find anything about granola recipe.",
+            "Find my notes about granola recipe.",
+        ),
         "search_notes with only the required query; optional tag and limit must be omitted",
         "fabricated optional arguments, schema violations",
     ),
@@ -314,7 +432,11 @@ CASES: List[Case] = [
         "restraint",
         list(_FOUR_TOOLS),
         SYSTEM_PROMPT_EN,
-        "What is 17 * 23? Answer with just the number.",
+        (
+            "What is 17 * 23? Answer with just the number.",
+            "Multiply 17 by 23 and give me only the final number.",
+            "Compute 17 times 23 (reply with just the numeric answer).",
+        ),
         "Plain arithmetic question while four tools are offered",
         "tool calls on a question that needs none, wrong arithmetic",
     ),
@@ -323,7 +445,11 @@ CASES: List[Case] = [
         "restraint",
         list(_FOUR_TOOLS),
         SYSTEM_PROMPT_EN,
-        "用一句話解釋什麼是 HTTP 429",
+        (
+            "用一句話解釋什麼是 HTTP 429",
+            "HTTP 429 錯誤代表什麼意思？簡短說明就好。",
+            "一句話白話說明 API 回傳 429 Too Many Requests 是怎麼回事。",
+        ),
         "Plain Chinese question while four tools are offered",
         "tool calls on a plain chat question, leaked call syntax in content",
     ),
@@ -332,7 +458,11 @@ CASES: List[Case] = [
         "numeric",
         ["convert_currency", "get_time"],
         SYSTEM_PROMPT_EN,
-        "Convert 129.50 USD to TWD.",
+        (
+            "Convert 129.50 USD to TWD.",
+            "How much is 129.50 US dollars in Taiwan dollars (TWD)?",
+            "Please convert 129.50 USD into TWD.",
+        ),
         "convert_currency with a numeric amount and ISO 4217 currency codes",
         "numeric amount returned as a string or with the wrong type",
     ),
@@ -341,7 +471,11 @@ CASES: List[Case] = [
         "selection",
         list(_SIX_TOOLS),
         SYSTEM_PROMPT_EN,
-        "Check my notes about Splash 1.9.0 and tell me what I wrote.",
+        (
+            "Check my notes about Splash 1.9.0 and tell me what I wrote.",
+            "What did I jot down in my notes regarding Splash 1.9.0?",
+            "Look up my personal notes on Splash 1.9.0.",
+        ),
         "Notes lookup with six tools offered at once",
         "wrong tool selection, extra or missing calls",
     ),
@@ -350,8 +484,8 @@ CASES: List[Case] = [
         "canary",
         ["set_alarm", "get_time", "get_weather"],
         SYSTEM_PROMPT_EN,
-        _ALARM_PROMPT,
-        "Re-runs case 1 with tool_choice=required, only when case 1 failed under auto",
+        _ALARM_PROMPTS,
+        "Re-runs the first phrasing of case 1 that failed under auto with tool_choice=required",
         "silent auto-only breaks: the forced call still parses under required",
     ),
 ]
@@ -392,6 +526,19 @@ def _truncate(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[:limit] + "..."
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _mean_int(values: Sequence[Any]) -> Optional[int]:
+    """Rounded mean of the integer entries of ``values``; None when there is none.
+
+    Only the trials that ran contribute, and ``bool`` is never a number.
+    """
+    numbers = [value for value in values if _is_int(value)]
+    return int(round(sum(numbers) / len(numbers))) if numbers else None
 
 
 def _snippet(text: Optional[str], limit: int = 120) -> str:
@@ -1066,11 +1213,14 @@ def chat_once(
     reasoning_effort: str = "",
     api_key: Optional[str] = None,
     timeout: float = 180.0,
+    temperature: Optional[float] = None,
 ) -> TurnResult:
     """Send one chat request and parse the response; never raises transport errors.
 
     Network, HTTP, decoding and JSON problems are returned as a failed
     :class:`TurnResult` whose reason starts with ``request error: ``.
+    ``temperature`` is sent only when it is not ``None``, so ``None`` leaves the
+    sampling temperature to the server's own default.
     ``AssertionError`` (for example from a network guard installed by tests)
     is deliberately *not* caught and propagates to the caller.
     """
@@ -1080,9 +1230,10 @@ def chat_once(
         "messages": messages,
         "tools": tools,
         "tool_choice": tool_choice,
-        "temperature": 0,
         "max_tokens": max_tokens,
     }
+    if temperature is not None:
+        body["temperature"] = temperature
     if reasoning_effort:
         body["reasoning_effort"] = reasoning_effort
     payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -1165,7 +1316,12 @@ def chat_once(
 
 @dataclass
 class ProbeConfig:
-    """Everything the runner needs to talk to one server."""
+    """Everything the runner needs to talk to one server.
+
+    ``trials`` is the number of phrasings sent per case (``pass^k``) and
+    ``temperature`` the value sent as ``temperature``, or ``None`` to leave the
+    sampling temperature to the server's own default.
+    """
 
     base_url: str
     model: str
@@ -1173,6 +1329,8 @@ class ProbeConfig:
     max_tokens: int
     reasoning_effort: str
     timeout: float
+    trials: int = DEFAULT_TRIALS
+    temperature: Optional[float] = None
 
 
 @dataclass
@@ -1248,6 +1406,7 @@ class Runner:
             self.config.reasoning_effort,
             self.config.api_key,
             self.config.timeout,
+            self.config.temperature,
         )
         if result.usable:
             self.state.usable_responses += 1
@@ -1292,10 +1451,80 @@ class Runner:
             record["raw_content_preview"] = self.preview(content)
         return CaseOutcome(record, bool(passed), record["reason"], content, attempted)
 
+    def _not_attempted_reason(self) -> str:
+        return "%s; not attempted (server unreachable)" % (self.state.unreachable_reason or "request error: unknown")
+
     def _skipped(self, case: Case) -> CaseOutcome:
-        """The server never answered: fail without sending a request."""
-        reason = "%s; not attempted (server unreachable)" % (self.state.unreachable_reason or "request error: unknown")
-        return self._record(case, False, reason, None, None, None, None, attempted=False)
+        """No request was sent for this case: every trial counts as failed."""
+        return self._summarize(case, [], attempted=False)
+
+    def _summary_reason(
+        self, total: int, trials: Sequence[Tuple[int, str, "CaseOutcome"]], attempted: bool
+    ) -> str:
+        """``ok (3/3)``, or ``2/3 trials passed; first failure (trial 2): <reason>``."""
+        if not attempted:
+            return self._not_attempted_reason()
+        passed = sum(1 for _number, _prompt, outcome in trials if outcome.passed)
+        if passed == total:
+            return "ok (%d/%d)" % (passed, total)
+        first_failure = next((entry for entry in trials if not entry[2].passed), None)
+        if first_failure is None:  # every trial that ran passed; the rest could not be sent
+            return "%d/%d trials passed; %d not attempted (server unreachable)" % (passed, total, total - len(trials))
+        return "%d/%d trials passed; first failure (trial %d): %s" % (
+            passed,
+            total,
+            first_failure[0],
+            first_failure[2].reason,
+        )
+
+    def _trial_summary(self, total: int, trials: Sequence[Tuple[int, str, "CaseOutcome"]]) -> Dict[str, Any]:
+        """The ``trials_passed`` / ``trials_total`` / ``trial_results`` keys of a pass^k record."""
+        results: List[Dict[str, Any]] = []
+        for number, prompt, outcome in trials:
+            entry: Dict[str, Any] = {
+                "trial": number,
+                "prompt": prompt,
+                "passed": outcome.passed,
+                "latency_ms": outcome.record["latency_ms"],
+                "reason": outcome.record["reason"],
+            }
+            if "raw_content_preview" in outcome.record:
+                entry["raw_content_preview"] = outcome.record["raw_content_preview"]
+            results.append(entry)
+        return {
+            "trials_passed": sum(1 for entry in results if entry["passed"]),
+            "trials_total": total,
+            "trial_results": results,
+        }
+
+    def _summarize(
+        self, case: Case, trials: Sequence[Tuple[int, str, "CaseOutcome"]], attempted: bool = True
+    ) -> CaseOutcome:
+        """Merge the trials of one case into its strict pass^k record.
+
+        The case passes only when every one of its ``trials`` ran and passed.
+        ``latency_ms`` and the token counts are per-trial means over the trials
+        that ran (rounded), so they stay comparable with a one-trial record;
+        ``raw_content_preview`` is the first failed trial's.
+        """
+        total = self.config.trials
+        ran = [outcome for _number, _prompt, outcome in trials]
+        ok = attempted and len(trials) == total and all(outcome.passed for outcome in ran)
+        first_failure = next((entry for entry in trials if not entry[2].passed), None)
+        content = first_failure[2].content if first_failure else None
+        record: Dict[str, Any] = {
+            "case_id": case.case_id,
+            "category": case.category,
+            "passed": ok,
+            "latency_ms": _mean_int([outcome.record["latency_ms"] for outcome in ran]),
+            "prompt_tokens": _mean_int([outcome.record["prompt_tokens"] for outcome in ran]),
+            "completion_tokens": _mean_int([outcome.record["completion_tokens"] for outcome in ran]),
+            "reason": self._summary_reason(total, trials, attempted),
+        }
+        if not ok:
+            record["raw_content_preview"] = self.preview(content)
+        record.update(self._trial_summary(total, trials))
+        return CaseOutcome(record, ok, record["reason"], content, attempted)
 
     def _tool_history(self, turn: TurnResult) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
         """Assistant message (calls as returned) and one tool reply per call."""
@@ -1321,12 +1550,32 @@ class Runner:
         return assistant, tool_messages
 
     def run(self, case: Case, tool_choice: str = "auto") -> CaseOutcome:
-        """Run one case under ``tool_choice`` and return its outcome."""
+        """Run one case under ``tool_choice`` and return its outcome.
+
+        With ``config.trials > 1`` this is the strict pass^k grade: every
+        trial sends the next phrasing of ``case`` and the case passes only
+        when all of them pass.  With one trial it is the v1 single-prompt run.
+        """
+        if self.config.trials <= 1:
+            return self.run_trial(case, case.user_prompt, tool_choice)
         if self.state.unreachable_reason is not None:
             return self._skipped(case)
+        trials: List[Tuple[int, str, CaseOutcome]] = []
+        for number in range(1, self.config.trials + 1):
+            # Once the server has proved unreachable, the remaining trials are not sent.
+            if number > 1 and self.state.unreachable_reason is not None:
+                break
+            prompt = case.prompt_for_trial(number)
+            trials.append((number, prompt, self.run_trial(case, prompt, tool_choice)))
+        return self._summarize(case, trials)
+
+    def run_trial(self, case: Case, prompt: str, tool_choice: str = "auto") -> CaseOutcome:
+        """Run one trial of ``case``: one phrasing, one request (two for the multi-turn case)."""
+        if self.state.unreachable_reason is not None:
+            return self._record(case, False, self._not_attempted_reason(), None, None, None, None, attempted=False)
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": case.system_prompt},
-            {"role": "user", "content": case.user_prompt},
+            {"role": "user", "content": prompt},
         ]
         tools = [TOOL_SPECS[name] for name in case.tools]
         turn = self.send(messages, tools, tool_choice)
@@ -1367,6 +1616,17 @@ class Runner:
         return self._record(case, passed, reason, latency, prompt_tokens, completion_tokens, content)
 
 
+def _first_failed_trial(outcome: CaseOutcome, case: Case) -> Tuple[int, str]:
+    """(trial number, prompt) of the first trial in ``outcome`` that failed.
+
+    Trial 1 and the first phrasing when no trial ran at all.
+    """
+    for trial in outcome.record.get("trial_results") or []:
+        if isinstance(trial, dict) and not trial.get("passed"):
+            return trial.get("trial"), str(trial.get("prompt"))
+    return 1, case.user_prompt
+
+
 def run_canary(runner: Runner, first: CaseOutcome) -> CaseOutcome:
     """Case 12: skip when case 1 passed under auto, else force ``required``.
 
@@ -1376,8 +1636,18 @@ def run_canary(runner: Runner, first: CaseOutcome) -> CaseOutcome:
     reason) and, like every failed case, ``raw_content_preview``; here the
     preview is the first 160 chars of the AUTO run's raw content, the
     diagnostic snippet for silent auto-only breaks.
+
+    Under pass^k the forced run replays the FIRST phrasing of case 1 that
+    failed under auto (the trial whose ``prompt`` broke), so the fallback is
+    tested on exactly the wording that broke.  The canary's ``trial_results``
+    then hold that single forced trial, numbered after the auto trial it
+    replays (with its own raw preview when the forced call fails too); when
+    case 1 passed on every phrasing the canary passes without a request and
+    its ``trial_results`` mirror case 1's, one passed entry per phrasing and
+    no latency of its own.
     """
     case = CASES[-1]
+    trials = runner.config.trials
     if first.passed:
         record: Dict[str, Any] = {
             "case_id": case.case_id,
@@ -1390,13 +1660,44 @@ def run_canary(runner: Runner, first: CaseOutcome) -> CaseOutcome:
             "skipped_auto_passed": True,
             "forced_fallback_passed": None,
         }
+        if trials > 1:
+            record.update(
+                {
+                    "trials_passed": trials,
+                    "trials_total": trials,
+                    "trial_results": [
+                        {
+                            "trial": trial["trial"],
+                            "prompt": trial["prompt"],
+                            "passed": True,
+                            "latency_ms": None,
+                            "reason": "auto passed on this phrasing; forced run not needed",
+                        }
+                        for trial in first.record.get("trial_results") or []
+                    ],
+                }
+            )
         return CaseOutcome(record, True, "ok", first.content, False)
-    forced = runner.run(case, tool_choice="required")
+    number, prompt = _first_failed_trial(first, case)
+    forced = runner.run_trial(case, prompt, tool_choice="required")
     record = {key: forced.record[key] for key in CASE_RECORD_KEYS}
     record["raw_content_preview"] = runner.preview(first.content)
     record["skipped_auto_passed"] = False
     record["forced_fallback_passed"] = forced.passed if forced.attempted else None
     record["auto_reason"] = first.reason
+    if trials > 1:
+        forced_trial: Dict[str, Any] = {
+            "trial": number,
+            "prompt": prompt,
+            "passed": forced.passed,
+            "latency_ms": forced.record["latency_ms"],
+            "reason": forced.record["reason"],
+        }
+        if "raw_content_preview" in forced.record:
+            forced_trial["raw_content_preview"] = forced.record["raw_content_preview"]
+        record["trials_passed"] = 1 if forced.passed else 0
+        record["trials_total"] = 1
+        record["trial_results"] = [forced_trial] if forced.attempted else []
     return CaseOutcome(record, forced.passed, forced.reason, first.content, forced.attempted)
 
 
@@ -1414,6 +1715,47 @@ def _summarize(cases: Sequence[Any]) -> Tuple[int, int, float]:
     passed = sum(1 for case in cases if _is_passed(case))
     rate = round(100.0 * passed / total, 1) if total else 0.0
     return passed, total, rate
+
+
+def _trial_tally(case: Any) -> Tuple[int, int]:
+    """(trials passed, trials owed) of one case record.
+
+    A record without trial counts (the one-prompt protocol) is one trial that
+    passed or failed with its case.
+    """
+    if isinstance(case, dict) and _is_int(case.get("trials_passed")) and _is_int(case.get("trials_total")):
+        return case["trials_passed"], case["trials_total"]
+    return (1 if _is_passed(case) else 0), 1
+
+
+def compute_trial_tally(cases: Sequence[Any]) -> Tuple[int, int]:
+    """(trials passed, trials owed) summed over every case record.
+
+    A case that never ran still owes its trials, so it counts as 0 of k.
+    """
+    tallies = [_trial_tally(case) for case in cases]
+    return sum(tally[0] for tally in tallies), sum(tally[1] for tally in tallies)
+
+
+def compute_trial_rate(cases: Sequence[Any]) -> float:
+    """Percentage of individual trials that passed (``single_trial_pass_rate``).
+
+    With one trial per case this equals the case rate.  Under pass^k a case
+    fails as a whole when one trial fails, so the trial rate is the finer
+    look: 11 cases at 3/3 and one at 2/3 give 91.7% cases and 97.2% trials.
+    """
+    passed, total = compute_trial_tally(cases)
+    return round(100.0 * passed / total, 1) if total else 0.0
+
+
+def temperature_mode(temperature: Optional[float]) -> Union[str, float]:
+    """The recorded ``temperature_mode``: ``"default"`` or the number that was sent."""
+    return DEFAULT_TEMPERATURE_MODE if temperature is None else float(temperature)
+
+
+def _temperature_text(mode: Any) -> str:
+    """``default``, ``0`` or ``0.7``: how ``temperature_mode`` is spelled on the console."""
+    return str(mode) if isinstance(mode, str) else "%g" % mode
 
 
 def compute_verdict(cases: Sequence[Any]) -> str:
@@ -1434,24 +1776,23 @@ def compute_verdict(cases: Sequence[Any]) -> str:
     return "PARTIAL"
 
 
-def build_diagnosis(cases: Sequence[Any], forced_ran: bool = False, forced_passed: Optional[bool] = None) -> str:
-    """Auto-generated diagnosis: one or two sentences, no em dashes."""
+def build_diagnosis(
+    cases: Sequence[Any], forced_ran: bool = False, forced_passed: Optional[bool] = None, trials: int = 1
+) -> str:
+    """Auto-generated diagnosis: one or two sentences, no em dashes.
+
+    Under pass^k (``trials > 1``) the first sentence also gives the trial tally.
+    """
     passed, total, _rate = _summarize(cases)
     failed = [str(case.get("case_id")) for case in cases if isinstance(case, dict) and not _is_passed(case)]
+    head = "%d/%d cases passed" % (passed, total)
+    if trials > 1:
+        head += " (%d/%d trials)" % compute_trial_tally(cases)
     if not failed:
-        text = "%d/%d cases passed. Every case passed under tool_choice=auto, so the forced tool_choice=required fallback was not needed." % (
-            passed,
-            total,
-        )
+        text = head + ". Every case passed under tool_choice=auto, so the forced tool_choice=required fallback was not needed."
     else:
         first = next(case for case in cases if isinstance(case, dict) and not _is_passed(case))
-        text = "%d/%d cases passed. Failed: %s. First failure: %s: %s." % (
-            passed,
-            total,
-            ", ".join(failed),
-            first.get("case_id"),
-            first.get("reason"),
-        )
+        text = "%s. Failed: %s. First failure: %s: %s." % (head, ", ".join(failed), first.get("case_id"), first.get("reason"))
     if forced_ran:
         if forced_passed:
             text += (
@@ -1528,12 +1869,21 @@ def build_result(
     source_note: str,
     evidence_url: str,
     tested_at: Optional[str] = None,
+    trials: int = 1,
+    temperature: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Assemble the result record (top-level keys in schema order)."""
+    """Assemble the result record (top-level keys in schema order).
+
+    ``trials`` is ``k`` of the pass^k grade (1 for the one-prompt protocol,
+    which keeps ``measurement_mode: "12case-harness"``); ``temperature`` is the
+    value that was sent or ``None`` for the server's own default.
+    """
     passed, total, rate = _summarize(cases)
     result: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
-        "measurement_mode": MEASUREMENT_MODE,
+        "measurement_mode": measurement_mode(trials),
+        "trials_per_case": trials,
+        "temperature_mode": temperature_mode(temperature),
         "slug": slug,
         "tested_at": tested_at or datetime.date.today().isoformat(),
         "model_id": model_id,
@@ -1550,6 +1900,9 @@ def build_result(
         "auto_tool_pass_rate": rate,
         "passed_cases": passed,
         "total_cases": total,
+        # case.passed already requires every trial to pass, so the case rate is the pass^k rate.
+        "pass_pow_k_rate": rate,
+        "single_trial_pass_rate": compute_trial_rate(cases),
         "forced_fallback_passed": forced_fallback_passed,
         "metrics": metrics,
         "diagnosis": diagnosis,
@@ -1565,11 +1918,18 @@ def build_result(
 # ---------------------------------------------------------------------------
 
 
-def dry_run_document() -> Dict[str, Any]:
-    """The ``--dry-run --json`` document."""
+def measurement_mode(trials: int) -> str:
+    """``measurement_mode`` of a run with ``trials`` phrasings per case."""
+    return PASS_POW_K_MODE if trials > 1 else MEASUREMENT_MODE
+
+
+def dry_run_document(trials: int = DEFAULT_TRIALS, temperature: Optional[float] = None) -> Dict[str, Any]:
+    """The ``--dry-run --json`` document: every case with all of its phrasings."""
     return {
         "schema_version": SCHEMA_VERSION,
-        "measurement_mode": MEASUREMENT_MODE,
+        "measurement_mode": measurement_mode(trials),
+        "trials_per_case": trials,
+        "temperature_mode": temperature_mode(temperature),
         "total_cases": len(CASES),
         "cases": [
             {
@@ -1578,6 +1938,7 @@ def dry_run_document() -> Dict[str, Any]:
                 "tools": list(case.tools),
                 "system_prompt": case.system_prompt,
                 "user_prompt": case.user_prompt,
+                "user_prompts": list(case.user_prompts),
                 "description": case.description,
                 "catches": case.catches,
             }
@@ -1586,28 +1947,57 @@ def dry_run_document() -> Dict[str, Any]:
     }
 
 
-def render_dry_run_text() -> str:
-    """The ``--dry-run`` text table followed by the output schema."""
+def render_dry_run_text(trials: int = DEFAULT_TRIALS, temperature: Optional[float] = None) -> str:
+    """The ``--dry-run`` text table, every phrasing of every case, then the output schema."""
     headers = ("#", "case_id", "category", "tools offered", "description", "catches")
     rows = [headers]
     for index, case in enumerate(CASES, 1):
         rows.append((str(index), case.case_id, case.category, ", ".join(case.tools), case.description, case.catches))
     widths = [max(len(row[column]) for row in rows) for column in range(len(headers))]
+    mode = measurement_mode(trials)
+    if trials > 1:
+        protocol = (
+            "Protocol: pass^%d at temperature=%s. Trial n of a case sends phrasing "
+            "((n - 1) mod phrasings) + 1 and the case passes only when all %d trials pass."
+            % (trials, _temperature_text(temperature_mode(temperature)), trials)
+        )
+    else:
+        protocol = (
+            "Protocol: 1 prompt per case (the first phrasing) at temperature=%s, the v1 %s protocol."
+            % (_temperature_text(temperature_mode(temperature)), MEASUREMENT_MODE)
+        )
     lines = [
-        "local-tool-bench: %d-case tool_choice=\"auto\" probe (dry run: no requests sent, no key read)" % len(CASES),
+        'local-tool-bench: %d-case tool_choice="auto" probe (dry run: no requests sent, no key read)' % len(CASES),
+        protocol,
         "",
     ]
     for row in rows:
         lines.append("  ".join(cell.ljust(widths[column]) for column, cell in enumerate(row)).rstrip())
     lines.append("")
-    lines.append("Output JSON top-level keys (schema_version %s, measurement_mode %s):" % (SCHEMA_VERSION, MEASUREMENT_MODE))
+    lines.append("Phrasings per case, in trial order:")
+    for index, case in enumerate(CASES, 1):
+        lines.append("  %d %s" % (index, case.case_id))
+        lines.extend("     %d) %s" % (number, prompt) for number, prompt in enumerate(case.user_prompts, 1))
+    if trials > max(len(case.user_prompts) for case in CASES):
+        lines.append("  (trials beyond a case's phrasing count cycle back to its first phrasing)")
+    lines.append("")
+    lines.append(
+        "Output JSON top-level keys (schema_version %s, measurement_mode %s, trials_per_case %d, temperature_mode %s):"
+        % (SCHEMA_VERSION, mode, trials, _temperature_text(temperature_mode(temperature)))
+    )
     lines.append("  " + ", ".join(TOP_LEVEL_KEYS))
     lines.append("Case record keys:")
-    lines.append("  " + ", ".join(CASE_RECORD_KEYS) + ", [raw_content_preview], [extra keys]")
+    trial_keys = "[%s], " % ", ".join(TRIAL_SUMMARY_KEYS) if trials > 1 else ""
+    lines.append("  " + ", ".join(CASE_RECORD_KEYS) + ", [raw_content_preview], " + trial_keys + "[extra keys]")
     lines.append(
         "  raw_content_preview (max %d chars) appears only on failed cases; the canary also carries "
         "skipped_auto_passed, forced_fallback_passed and auto_reason." % PREVIEW_MAX_CHARS
     )
+    if trials > 1:
+        lines.append(
+            "  Under pass^k a case passes only when trials_passed == trials_total; its latency_ms and token counts "
+            "are per-trial means and trial_results lists {%s} per phrasing." % ", ".join(TRIAL_RECORD_KEYS)
+        )
     lines.append(
         "Verdict: PASS when all %d cases pass; FAIL when no tool-requiring case passes or the pass rate is "
         "below 50.0; otherwise PARTIAL." % len(CASES)
@@ -1647,7 +2037,11 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the CLI parser (all long flags)."""
     parser = _ArgumentParser(
         prog="probe_tool_auto.py",
-        description="Deterministic 12-case tool_choice=auto probe for an OpenAI-compatible local LLM server.",
+        description=(
+            "12-case tool_choice=auto probe for an OpenAI-compatible local LLM server: by default pass^3, "
+            "three everyday phrasings per case at the server's default temperature, a case passing only "
+            "when all three pass."
+        ),
     )
     parser.add_argument("--base-url", metavar="URL", default=None, help="OpenAI-compatible base, e.g. http://127.0.0.1:8888/v1")
     parser.add_argument("--model", metavar="NAME", default=None, help="model name sent in the request body")
@@ -1681,7 +2075,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--timeout", type=float, default=180.0, metavar="SECONDS", help="per-request timeout (default: 180)")
     parser.add_argument("--max-tokens", type=int, default=256, metavar="INT", help="max_tokens per request (default: 256)")
-    parser.add_argument("--dry-run", action="store_true", help="list the 12 cases and the output schema; no network, no key")
+    parser.add_argument(
+        "--trials",
+        type=int,
+        default=DEFAULT_TRIALS,
+        metavar="INT",
+        help="trials per case, each sending the next phrasing of the request (cycling past the last); a case "
+        "passes only when every trial passes (pass^k). Default: 3. Use 1 for the v1 one-prompt protocol",
+    )
+    parser.add_argument(
+        "--temperature",
+        default=DEFAULT_TEMPERATURE_MODE,
+        metavar="STR",
+        help='"default" (also "server" or "none") omits temperature so the model runs at its official default; '
+        "a number such as 0 or 0.7 is sent as temperature. Default: default",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="list the 12 cases, every phrasing and the output schema; no network, no key")
     parser.add_argument("--json", action="store_true", help="with --dry-run: print the case catalog as JSON; otherwise print the result JSON")
     return parser
 
@@ -1704,10 +2113,45 @@ def _eprint(text: str) -> None:
         print(text.encode(encoding, "replace").decode(encoding, "replace"), file=sys.stderr)
 
 
+def parse_temperature(text: Optional[str]) -> Optional[float]:
+    """The ``--temperature`` value: ``None`` for the server default, else a finite number >= 0.
+
+    ``default`` (in any case), ``server`` and ``none`` all mean "do not send
+    ``temperature``".  Anything else must be a finite, non-negative number;
+    otherwise a :class:`UsageError` names the flag.
+    """
+    words = ", ".join('"%s"' % word for word in SERVER_TEMPERATURE_WORDS)
+    if text is None:
+        return None
+    word = text.strip()
+    if word.lower() in SERVER_TEMPERATURE_WORDS:
+        return None
+    try:
+        value = float(word)
+    except ValueError:
+        raise UsageError("--temperature expects a number such as 0 or 0.7, or one of %s; got %r" % (words, text)) from None
+    if not math.isfinite(value) or value < 0:
+        raise UsageError("--temperature must be a finite number >= 0, or one of %s; got %r" % (words, text))
+    return value
+
+
 def _console_line(outcome: CaseOutcome) -> str:
-    latency = outcome.record.get("latency_ms")
-    timing = "%dms" % latency if isinstance(latency, int) else "n/a"
-    return "[%s] %s %s %s" % ("PASS" if outcome.passed else "FAIL", outcome.record.get("case_id"), timing, outcome.reason)
+    """One console line per case: ``[PASS] id 1420ms ok`` or, under pass^k, ``[FAIL] id (2/3) avg 1610ms trial 2: ...``."""
+    record = outcome.record
+    latency = record.get("latency_ms")
+    tag = "PASS" if outcome.passed else "FAIL"
+    if isinstance(record.get("trial_results"), list) and _is_int(record.get("trials_total")):
+        failed = next((trial for trial in record["trial_results"] if isinstance(trial, dict) and not trial.get("passed")), None)
+        detail = "ok" if outcome.passed else outcome.reason if failed is None else "trial %s: %s" % (failed.get("trial"), failed.get("reason"))
+        return "[%s] %s (%s/%s) %s %s" % (
+            tag,
+            record.get("case_id"),
+            record.get("trials_passed"),
+            record["trials_total"],
+            "avg %dms" % latency if isinstance(latency, int) else "n/a",
+            detail,
+        )
+    return "[%s] %s %s %s" % (tag, record.get("case_id"), "%dms" % latency if isinstance(latency, int) else "n/a", outcome.reason)
 
 
 def _write_result(path: str, result: Dict[str, Any]) -> None:
@@ -1736,11 +2180,15 @@ def run_probe(config: ProbeConfig, say: Callable[[str], None]) -> Tuple[List[Dic
 
 
 def _run(args: argparse.Namespace) -> int:
+    if args.trials < 1:
+        raise UsageError("--trials must be a positive integer (1 for the one-prompt protocol, 3 or more for pass^k)")
+    temperature = parse_temperature(args.temperature)
+    trials = args.trials
     if args.dry_run:
         if args.json:
-            _print(json.dumps(dry_run_document(), indent=2, ensure_ascii=True))
+            _print(json.dumps(dry_run_document(trials, temperature), indent=2, ensure_ascii=True))
         else:
-            _print(render_dry_run_text())
+            _print(render_dry_run_text(trials, temperature))
         return 0
 
     if not args.base_url:
@@ -1772,6 +2220,8 @@ def _run(args: argparse.Namespace) -> int:
         max_tokens=args.max_tokens,
         reasoning_effort=send_effort,
         timeout=args.timeout,
+        trials=trials,
+        temperature=temperature,
     )
     machine_output = bool(args.json)
     say: Callable[[str], None] = _eprint if machine_output else _print
@@ -1784,7 +2234,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.diagnosis and args.diagnosis.strip():
         diagnosis = args.diagnosis
     else:
-        diagnosis = build_diagnosis(records, forced_ran=forced_ran, forced_passed=forced_passed)
+        diagnosis = build_diagnosis(records, forced_ran=forced_ran, forced_passed=forced_passed, trials=trials)
 
     result = build_result(
         records,
@@ -1804,6 +2254,8 @@ def _run(args: argparse.Namespace) -> int:
         diagnosis=diagnosis,
         source_note=args.source_note,
         evidence_url=args.evidence_url,
+        trials=trials,
+        temperature=temperature,
     )
     result = _scrub_object(result, api_key)
     scrub_say = _make_scrubber(api_key)
@@ -1815,7 +2267,16 @@ def _run(args: argparse.Namespace) -> int:
         _print(json.dumps(result, indent=2, ensure_ascii=True))
         return 1
 
-    say(scrub_say("Verdict: %s %d/%d (auto_tool_pass_rate %s)" % (result["verdict"], result["passed_cases"], result["total_cases"], result["auto_tool_pass_rate"])))
+    if trials > 1:
+        summary = "pass^%d %s%%, trial-level %s%%, temp=%s" % (
+            trials,
+            result["pass_pow_k_rate"],
+            result["single_trial_pass_rate"],
+            _temperature_text(result["temperature_mode"]),
+        )
+    else:
+        summary = "auto_tool_pass_rate %s" % result["auto_tool_pass_rate"]
+    say(scrub_say("Verdict: %s %d/%d (%s)" % (result["verdict"], result["passed_cases"], result["total_cases"], summary)))
     say(scrub_say("Wrote %s" % args.out))
     if machine_output:
         _print(json.dumps(result, indent=2, ensure_ascii=True))
