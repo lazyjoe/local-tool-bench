@@ -2,7 +2,11 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://lazyjoe.github.io/local-tool-bench/</loc>
-    <lastmod>2026-12-23</lastmod>
+    <lastmod>2026-12-24</lastmod>
+  </url>
+  <url>
+    <loc>https://lazyjoe.github.io/local-tool-bench/models/muse-glimmer-15-vanch007-omlx089-m5pro.html</loc>
+    <lastmod>2026-12-24</lastmod>
   </url>
   <url>
     <loc>https://lazyjoe.github.io/local-tool-bench/models/qwen4-35b-a3b-uncensored-omlx087-m5pro.html</loc>

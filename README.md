@@ -14,15 +14,17 @@ LoRA polish). This repo measures that failure mode on real hardware and publishe
   no external fonts; works from GitHub Pages and from `file://`)
 - Python stdlib only, runs on Python 3.9 and 3.11+
 
-## Records (6, all measured with the same 12 cases under two protocols)
+## Records (7, all measured with the same 12 cases under two protocols)
 
-All six ran on one machine, an Apple M5 Pro 64GB (307 GB/s), at `reasoning_effort=low`, on 2026-12-22 and 2026-12-23,
-under two protocols: four live `pass^3` records measured on 2026-12-23, and two archived `1-prompt · temp=0` baselines.
-Throughput columns come from a separate benchmark session on 2026-12-20 and are copied verbatim into the records; the
-harness itself does not measure speed, and `n/a` means no throughput was measured for that record.
+All seven ran on one machine, an Apple M5 Pro 64GB (307 GB/s), at `reasoning_effort=low`, on 2026-12-22 to 2026-12-24,
+under two protocols: five live `pass^3` records (four measured on 2026-12-23 and the oMLX 0.8.9 record on 2026-12-24),
+and two archived `1-prompt · temp=0` baselines. Throughput columns come from separate benchmark sessions (2026-12-20 for
+the three older records, 2026-12-24 for the oMLX 0.8.9 record) and are copied verbatim into the records; the harness
+itself does not measure speed, and `n/a` means no throughput was measured for that record.
 
 | Record | Verdict | Protocol | Probes passed | Coding tok/s | Harmonic mean tok/s | RAM GiB | Engine | Tested |
 |---|---|---|---|---|---|---|---|---|
+| Muse Glimmer 1.5 30B Uncensored (vanch007 oQ4e) | PASS | `pass^3 · temp=default` | 12/12 (36/36 trials) | 40.68 | 34.68 | 21.21 | oMLX 0.8.9 | 2026-12-24 |
 | Qwen4-35B-A3B Uncensored (MTP + PLE Offload) | PASS | `pass^3 · temp=default` | 12/12 (36/36 trials) | 118.6 | 101.9 | 21.92 | oMLX 0.8.7 | 2026-12-23 |
 | Muse Glimmer 1.5 30B (AtomicChat Dec 19) | PASS | `pass^3 · temp=default` | 12/12 (36/36 trials) | 86.2 | 47.2 | 22.1 | Splash 1.9.0 | 2026-12-23 |
 | Qwen4-35B-A3B (Stock oQ4e-mtp) | PASS | `pass^3 · temp=default` | 12/12 (36/36 trials) | n/a | n/a | 34.44 | oMLX 0.8.7 | 2026-12-23 |
@@ -37,7 +39,14 @@ Inkling-2-Mini's one failed case is `single_zh_args`: trial 2 returned empty con
 the 256-token reasoning+call cap. A follow-up run at `max_tokens=1024` scored 12/12 (36/36); the table keeps the
 calibrated `max_tokens=256` run.
 
-Four of the six were re-measured with `pass^3` (see [Protocols](#protocols-pass3-by-default)); the two OBLITERATUS builds,
+The oMLX 0.8.9 record (`vanch007/Muse-Glimmer-1.5-30B-Uncensored-oQ4e` with the kaisers DFlash2-MLX draft model and A8
+prefill, `a8_prefill_enabled=true`) is the one record probed at `max_tokens=1024`: 12/12 cases, 36/36 trials. Its
+throughput was measured the same day (2026-12-24) in a same-machine, same-prompt duel against Splash 1.9.0 on the
+AtomicChat Q4_K_M build: oMLX 0.8.9 wins the 20K-token cold prefill, 753 vs 619 tok/s (time to first token 26.3 s vs
+32.3 s), while Splash 1.9.0 leads single-stream decode, 59.2-61.5 vs 40.7-46.1 coding tok/s. One duel on one machine
+between two configurations: an observation, not an engine ranking.
+
+Five of the seven were measured with `pass^3` (see [Protocols](#protocols-pass3-by-default)); the two OBLITERATUS builds,
 V7 and V13, remain archived `1-prompt · temp=0` records: the v1 harness sent one fixed prompt per case at `temperature=0`,
 and they were not re-measured under `pass^3`. The site tags every record `pass^3 · temp=default` or `1-prompt · temp=0`,
 and pass counts are compared within a protocol, never across one.
@@ -186,13 +195,13 @@ server that returns `tool_calls: null` under `auto` but valid calls under `requi
 protocols against all 36 phrasings: `pass^3` at the server default temperature (the `temperature` key is absent from
 every request, a case passes only at 3/3, the canary replays the first failing phrasing), the `--temperature 0` /
 `--trials 1` legacy run, strict grading (a 2/3 case gives 91.7% cases and 97.2% trials) and the flag validation.
-The record tests pin every latency, token count, verdict, raw preview and throughput figure of the six records, the
-per-trial means and trial tallies of the four `pass^3` records and the `repeat_runs` of the two archived
+The record tests pin every latency, token count, verdict, raw preview and throughput figure of the seven records, the
+per-trial means and trial tallies of the five `pass^3` records and the `repeat_runs` of the two archived
 `1-prompt · temp=0` records (a SHA-256 of each record's `cases` list guards against any silent edit) and the chat template
 isolation note. The site tests pin the layout guards (theme tokens, mobile overflow rules, sticky header, plot-label
 rules), the honesty rules (no "coming soon" platform, no pricing, configuration-level attribution, comparability copy that
 follows the data), the GitHub Pages default URL, the `.nojekyll` marker, the Pages workflow, and that the committed
-`site/` is exactly what the generator emits. They also build a mixed table (the six seeds plus synthetic `pass^3` records
+`site/` is exactly what the generator emits. They also build a mixed table (the seven seeds plus synthetic `pass^3` records
 from the real runner with `chat_once` mocked, never written to `data/results`) and pin the protocol tags, the trial tally,
 the per-phrasing report, the comparability copy, the hero and plot text when protocols differ, and the `llms.txt` /
 `data.json` output for both protocols, plus validation of every new field (and a build that refuses to write anything for
@@ -208,7 +217,7 @@ and is not a 390px layout) and check `innerWidth === scrollWidth`, the scatter-p
 See any file in `data/results/`. `measurement_mode` is `"12case-harness"` for a record written by the script above with
 `--trials 1` (one prompt per case; the two archived OBLITERATUS V7 and V13 records) or `"manual-verified-probe"` for a
 hand-run record that lists only the probes actually run. A `pass^k` run (`--trials k`, `k >= 2`) writes
-`"12case-pass-pow-k"`, as the four `pass^3` records do, and adds, on top of the legacy keys:
+`"12case-pass-pow-k"`, as the five `pass^3` records do, and adds, on top of the legacy keys:
 
 - top level: `trials_per_case`, `temperature_mode` (`"default"` or the number sent), `pass_pow_k_rate` and
   `single_trial_pass_rate` (a `--trials 1` run writes them too, with `trials_per_case: 1`);
