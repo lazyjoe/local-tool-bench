@@ -176,7 +176,9 @@ Design rules worth keeping when editing `bench/build_site.py`:
   PASS with a FAIL of the same base model and states each build's protocol when the two differ.
 - Only platforms and engines that actually have records get a filter pill. No "coming soon" placeholders.
 - Scatter-plot labels: points right of the story line get a right-anchored label that, by construction, cannot cross
-  the dashed line on narrow screens; `app.js` hides any label that would still collide (its point stays).
+  the dashed line on narrow screens; `app.js` hides any label that would still collide (its point stays, though a
+  neighbour's label may cover it). The story pair's labels are placed first, so a third label that runs into one of
+  them is the one that hides.
 - `html, body { overflow-x: clip }` plus `minmax(0, 1fr)` tracks keep 390px free of horizontal overflow; at 1280x800
   the table starts above the fold, and its first three rows end above 790px when the hero pair ran one protocol. With
   the current records the hero also names each build's protocol, which adds about 60px: the first two rows then end

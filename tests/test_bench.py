@@ -21,7 +21,8 @@ lives in a temporary data dir next to copies of the seven seed records, never in
 seeds themselves are mixed: five live pass^3 records (four of 2026-12-23, one PARTIAL, and the oMLX 0.8.9
 record of 2026-12-24) and the two archived one-prompt OBLITERATUS baselines.
 
-Python stdlib only; compatible with Python 3.9 and 3.11+.
+Python stdlib only; compatible with Python 3.9 and 3.11+.  One test also runs the generated app.js's plot
+collision guard in Node when `node` is installed, and is skipped where it is not.
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -2937,6 +2939,51 @@ def assert_variant_c_fixes(testcase, css):
 
 
 # ----------------------------------------------------------------------------------------------
+# The plot's collision guard, run for real
+# ----------------------------------------------------------------------------------------------
+# Runs the real clearLabelCollisions() from app.js in Node against a plot that has only the one method it calls,
+# querySelectorAll, for the selectors it asks for.  argv: a file with the function's source and a file with the
+# plot's elements in DOM order, each {classes, attrs, hidden, rect: [left, top, right, bottom]}.
+COLLISION_GUARD_HARNESS = r"""
+const fs = require("fs");
+const source = fs.readFileSync(process.argv[2], "utf8");
+const elements = JSON.parse(fs.readFileSync(process.argv[3], "utf8")).map((spec) => {
+  const attrs = Object.assign({}, spec.attrs || {}), rect = spec.rect || [0, 0, 0, 0], owns = (name) => Object.prototype.hasOwnProperty.call(attrs, name);
+  return {
+    classes: spec.classes || [], hidden: !!spec.hidden, attrs,
+    getAttribute: (name) => (owns(name) ? attrs[name] : null),
+    setAttribute: (name, value) => { attrs[name] = String(value); },
+    removeAttribute: (name) => { delete attrs[name]; },
+    getBoundingClientRect: () => ({ left: rect[0], top: rect[1], right: rect[2], bottom: rect[3] }),
+  };
+});
+// `.lbl`, `.lbl[data-collision]`, `.drop`, `.same`, `[data-pair]`, `[data-collision]`: a class and/or an attribute's presence
+const matches = (el, part) => {
+  const m = /^(\.[\w-]+)?((\[[\w-]+\])*)$/.exec(part.trim());
+  if (!m) { throw new Error("unsupported selector " + part); }
+  if (m[1] && !el.classes.includes(m[1].slice(1))) { return false; }
+  return (m[2].match(/\[[\w-]+\]/g) || []).every((attribute) => Object.prototype.hasOwnProperty.call(el.attrs, attribute.slice(1, -1)));
+};
+const plot = { querySelectorAll: (selector) => elements.filter((el) => selector.split(",").some((part) => matches(el, part))) };
+const $$ = (selector, scope) => Array.prototype.slice.call(scope.querySelectorAll(selector));
+new Function("$$", "plot", source + "\nclearLabelCollisions();")($$, plot);
+console.log(JSON.stringify(elements.map((el) => ({ slug: el.getAttribute("data-slug"), hidden: el.hidden,
+  collision: Object.prototype.hasOwnProperty.call(el.attrs, "data-collision") }))));
+"""
+
+
+def js_function_source(script, name):
+    """The source of one named function inside a script, by brace matching (it holds no brace inside a string)."""
+    start = script.index("function %s(" % name)
+    depth = 0
+    for end in range(script.index("{", start), len(script)):
+        depth += (script[end] == "{") - (script[end] == "}")
+        if depth == 0:
+            return script[start:end + 1]
+    raise AssertionError("%s() is never closed" % name)
+
+
+# ----------------------------------------------------------------------------------------------
 # build_site.py on the 3 real seed records (Variant C Lab Spec Sheet)
 # ----------------------------------------------------------------------------------------------
 class SiteBuildTests(NoNetworkTestCase):
@@ -3276,6 +3323,67 @@ class SiteBuildTests(NoNetworkTestCase):
             rec = dict(self.records[SEED_SLUGS[0]], metrics=dict(self.records[SEED_SLUGS[0]]["metrics"], coding_tok_s=bad_value))
             self.assertEqual(build_site._coding(rec), None, repr(bad_value))
             self.assertNotIn('data-slug="%s"' % rec["slug"], build_site.plot_html([rec]))
+
+    def test_plot_collision_guard_keeps_the_story_pair_labels(self):
+        """The 7th record leads the table, and at 390px its label runs 4px into the AtomicChat one: clearLabelCollisions()
+        places the [data-pair] story pair's labels first, so the passing build keeps its label and the Muse label hides."""
+        source = js_function_source(build_site.APP_JS, "clearLabelCollisions")
+        self.assertEqual(source, js_function_source(self.read("app.js"), "clearLabelCollisions"))  # the built page script is the generator's own
+        self.assertIn('if (!el.hidden) { pair = pair.concat(el.getAttribute("data-pair").split(" ")); }', source)  # the pair, while its line and note are shown
+        self.assertIn("first.concat(rest).forEach", source)  # its labels first, every other label after them
+        node = shutil.which("node") or next((p for p in ("/opt/homebrew/bin/node", "/usr/local/bin/node") if os.path.exists(p)), None)
+        if node is None:
+            self.skipTest("node is not installed: only the source checks above ran")
+        pair = SEED_SLUGS[0] + " " + SEED_SLUGS[1]
+
+        def label(slug, side, rect, hidden=False, collided=False):
+            element = {"classes": ["lbl", side], "attrs": {"data-slug": slug}, "hidden": hidden, "rect": rect}
+            if collided:
+                element["attrs"]["data-collision"] = ""
+            return element
+
+        def story(line, note, hidden=False):
+            """The pair's dashed line and centre note, as plot_html() writes them: both carry the pair's slugs."""
+            return [{"classes": ["drop"], "attrs": {"data-pair": pair}, "hidden": hidden, "rect": line},
+                    {"classes": ["same"], "attrs": {"data-pair": pair}, "hidden": hidden, "rect": note}]
+
+        def run(elements):
+            """{slug: (hidden, flagged)} for every label after one pass of the real guard."""
+            with tempfile.TemporaryDirectory() as tmp:
+                harness, script, plot = (Path(tmp) / name for name in ("harness.js", "guard.js", "plot.json"))
+                harness.write_text(COLLISION_GUARD_HARNESS, encoding="utf-8")
+                script.write_text(source, encoding="utf-8")
+                plot.write_text(json.dumps(elements), encoding="utf-8")
+                result = subprocess.run([node, str(harness), str(script), str(plot)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return {state["slug"]: (state["hidden"], state["collision"]) for state in json.loads(result.stdout) if state["slug"]}
+
+        # the four plotted labels in DOM order, and their boxes as headless Chrome lays them out at 390px and at 1280px
+        # (whole CSS px): the Muse label ends at 102 and the AtomicChat one starts at 98, on the same 12 of 12 row
+        dom = [(SEED_SLUGS[6], "le"), (SEED_SLUGS[2], "be"), (SEED_SLUGS[0], "le"), (SEED_SLUGS[1], "le no")]
+        narrow = [[31, 669, 102, 704], [228, 697, 357, 732], [98, 669, 197, 704], [86, 799, 199, 841]]
+        wide = [[691, 133, 768, 171], [1058, 164, 1197, 203], [872, 133, 980, 171], [862, 343, 984, 390]]
+        narrow_story = story([210, 687, 212, 847], [80, 722, 210, 785])
+        shown = {slug: (False, False) for slug, _ in dom}
+        muse_hidden = dict(shown, **{SEED_SLUGS[6]: (True, True)})  # hidden, and flagged: the next pass lets it back in
+        atomicchat_hidden = dict(shown, **{SEED_SLUGS[0]: (True, True)})
+
+        def plotted(boxes, left_over=None):
+            return [label(slug, side, rect, **(left_over or {}).get(slug, {})) for (slug, side), rect in zip(dom, boxes)]
+
+        # 390px: the Muse label comes first in the DOM, and still it is the one that hides
+        self.assertEqual(run(plotted(narrow) + narrow_story), muse_hidden)
+        # 1280px: nothing touches, and a Muse label hidden by an earlier narrow pass is shown again
+        self.assertEqual(run(plotted(wide, {SEED_SLUGS[6]: {"hidden": True, "collided": True}})
+                             + story([995, 152, 997, 409], [731, 248, 995, 271])), shown)
+        # a filter that drops either build hides the line and the note, and with them the priority: DOM order decides again
+        self.assertEqual(run(plotted(narrow) + story(*[element["rect"] for element in narrow_story], hidden=True)), atomicchat_hidden)
+        # a plot without a story pair is the same
+        self.assertEqual(run(plotted(narrow)), atomicchat_hidden)
+        # the priority yields to the line and the note: AtomicChat's label moved down onto the note hides all the same
+        onto_note = list(narrow)
+        onto_note[2] = [98, 669, 197, 730]
+        self.assertEqual(run(plotted(onto_note) + narrow_story), atomicchat_hidden)
 
     def test_platform_pills_follow_the_data_and_nothing_is_promised(self):
         """BLOCKER 3: no fake CUDA pill or placeholder band when only Apple Silicon was measured."""

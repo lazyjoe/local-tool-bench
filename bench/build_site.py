@@ -2744,13 +2744,23 @@ APP_JS = r"""/* Local Tool Bench: progressive enhancement for the leaderboard an
        point stays and the table row right below carries the same figures.  The stylesheet already keeps
        the labels apart, so this only guards unusual data or widths.  A label hidden this way is let back
        in on the next pass, so a momentary narrow viewport never loses it for good; the filters own
-       `hidden` for every label that is not plotted. */
+       `hidden` for every label that is not plotted.  The story pair's labels are placed first, so where
+       a third label runs into one of them at a narrow width, the third hides (its point may then sit
+       under the pair's label) and both builds of the pair stay named.  A filter that drops either build
+       hides the pair's line and note, and with them the priority. */
     function clearLabelCollisions() {
       if (!plot) { return; }
       var kept = [];
       $$(".lbl[data-collision]", plot).forEach(function (label) { label.hidden = false; });
       $$(".drop, .same", plot).forEach(function (el) { if (!el.hidden) { kept.push(el.getBoundingClientRect()); } });
+      var pair = [], first = [], rest = [];
+      $$("[data-pair]", plot).forEach(function (el) {
+        if (!el.hidden) { pair = pair.concat(el.getAttribute("data-pair").split(" ")); }
+      });
       $$(".lbl", plot).forEach(function (label) {
+        (pair.indexOf(label.getAttribute("data-slug")) !== -1 ? first : rest).push(label);
+      });
+      first.concat(rest).forEach(function (label) {
         label.removeAttribute("data-collision");
         if (label.hidden) { return; }
         var box = label.getBoundingClientRect();
